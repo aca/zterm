@@ -1,18 +1,19 @@
-//! Default colors for OLED screens: the muted accents of zenbones_dark on pure
-//! black, so background pixels stay off.
+//! Default colors for OLED screens: accents halfway between zenbones_dark and
+//! its Seoul256 variant, seoulbones_dark, on pure black, so background pixels
+//! stay off.
 //! https://github.com/zenbones-theme/zenbones.nvim
 const c = @import("c");
 const check = @import("common.zig").check;
 
 pub const background = 0x000000;
-pub const foreground = 0xb4bdc3;
+pub const foreground = 0xc9c4ba;
 const cursor = 0xc4cacf;
 
-// Bright black and bright white differ from zenbones. Its bright black is
-// unreadable on pure black, and its bright white is dimmer than its white.
+// The grays are not blended. White matches the foreground. Bright black and
+// bright white are brighter than in zenbones, to stay legible on pure black.
 const ansi = [16]u24{
-    0x000000, 0xde6e7c, 0x819b69, 0xb77e64, 0x6099c0, 0xb279a7, 0x66a5ad, 0xb4bdc3,
-    0x7e756f, 0xe8838f, 0x8bae68, 0xd68c67, 0x61abda, 0xcf86c1, 0x65b8c1, 0xdce2e6,
+    0x000000, 0xe17b90, 0x8dac81, 0xdbaf80, 0x7cabcf, 0xac90b6, 0x6bb1b6, 0xc9c4ba,
+    0x7e756f, 0xea8ea0, 0x8dbe7d, 0xebb98d, 0x82bae2, 0xc19dce, 0x68c1c6, 0xe4e2de,
 };
 
 fn rgb(value: u24) c.GhosttyColorRgb {

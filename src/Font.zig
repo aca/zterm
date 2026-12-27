@@ -23,6 +23,9 @@ const GlyphCache = [1024]Glyph;
 const TileCache = [128]Tile;
 const VariantCache = [256]Tile;
 
+// Tighten the font's natural cell, in device pixels.
+const spacing = .{ .x = -2, .y = -2 };
+
 ft: c.FT_Library = null,
 matches: *c.FcFontSet = undefined,
 faces: []c.FT_Face = &.{},
@@ -63,9 +66,10 @@ pub fn init(f: *Font, family: [*:0]const u8, px: u32) void {
     const base = (metrics.ascender + 63) >> 6;
     const ch = base + ((63 - metrics.descender) >> 6);
     if (cw < 2 or ch < 4 or cw > px * 3 or ch > px * 4) fatal("invalid font metrics");
-    f.cw = @intCast(cw);
-    f.ch = @intCast(ch);
-    f.baseline = @intCast(base);
+    f.cw = @intCast(@max(2, cw + spacing.x));
+    f.ch = @intCast(@max(4, ch + spacing.y));
+    // Split the vertical change so glyphs stay centered in the cell.
+    f.baseline = @intCast(base + @divTrunc(spacing.y, 2));
 }
 
 pub fn setSize(f: *Font, px: u32) bool {
@@ -249,18 +253,24 @@ fn tileFor(f: *Font, cell: Cell) *Tile {
     return tile;
 }
 
+inline fn copyTile(f: *const Font, comptime n: usize, dst: []u32, stride: usize, pixels: []const u32, w: usize) void {
+    for (0..f.ch) |y| {
+        const src = pixels[y * w ..];
+        const row = dst[y * stride ..];
+        @memcpy(row[0..n], src[0..n]);
+        @memcpy(row[w - n ..][0..n], src[w - n ..][0..n]);
+    }
+}
+
 pub fn draw(f: *Font, dst: []u32, stride: usize, cell: Cell, marks: []const u32) void {
     if (cell.cp > ' ') {
         const tile = f.tileFor(cell);
         const w = f.cw * cell.width;
         // Fixed-size head and tail copies avoid calling memcpy per scanline.
         if (w >= 8 and w <= 16) {
-            for (0..f.ch) |y| {
-                const src = tile.pixels[y * w ..];
-                const row = dst[y * stride ..];
-                @memcpy(row[0..8], src[0..8]);
-                @memcpy(row[w - 8 ..][0..8], src[w - 8 ..][0..8]);
-            }
+            f.copyTile(8, dst, stride, tile.pixels, w);
+        } else if (w >= 4 and w < 8) {
+            f.copyTile(4, dst, stride, tile.pixels, w);
         } else {
             for (0..f.ch) |y| @memcpy(dst[y * stride ..][0..w], tile.pixels[y * w ..][0..w]);
         }

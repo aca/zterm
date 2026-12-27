@@ -70,7 +70,7 @@ dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 
 ## Colors
 
-The default colors are designed for OLED screens. The background and ANSI black are pure black (`#000000`), so those pixels stay off. Text and the 16 ANSI colors use the muted palette of [zenbones](https://github.com/zenbones-theme/zenbones.nvim) dark, with bright black and bright white adjusted for legibility on black. The rest of the 256-color palette is standard. Programs can still set their own colors, including the background. The defaults are in `src/Theme.zig`.
+The default colors are designed for OLED screens. The background and ANSI black are pure black (`#000000`), so those pixels stay off. Text is a soft warm gray, and the ANSI accents sit halfway between [zenbones](https://github.com/zenbones-theme/zenbones.nvim) dark and its Seoul256 variant, seoulbones dark. Bright black and bright white are adjusted for legibility on black. The rest of the 256-color palette is standard. Programs can still set their own colors, including the background. The defaults are in `src/Theme.zig`.
 
 ## Power and performance
 
