@@ -5,6 +5,8 @@ import Metal
 // Use device pixels for all terminal geometry, including PTY size reports.
 final class Metrics {
     static let pointSizes = 8...64
+    // Tighten the font's natural cell, in device pixels.
+    private static let spacing = (x: -2, y: -2)
     let pointSize: Int
     let fonts: [CTFont]
     let cw: Int
@@ -24,9 +26,11 @@ final class Metrics {
         var char: UniChar = 77
         var glyph: CGGlyph = 0
         CTFontGetGlyphsForCharacters(face, &char, &glyph, 1)
-        cw = max(2, Int(ceil(CTFontGetAdvancesForGlyphs(face, .horizontal, &glyph, nil, 1))))
-        baseline = ceil(CTFontGetDescent(face)) + ceil(scale)
-        ch = Int(baseline + ceil(CTFontGetAscent(face)) + ceil(scale))
+        cw = max(2, Int(ceil(CTFontGetAdvancesForGlyphs(face, .horizontal, &glyph, nil, 1))) + Self.spacing.x)
+        // Split the vertical change so glyphs stay centered in the cell.
+        let descent = ceil(CTFontGetDescent(face)) + ceil(scale)
+        baseline = descent + CGFloat(Self.spacing.y / 2)
+        ch = Int(descent + ceil(CTFontGetAscent(face)) + ceil(scale)) + Self.spacing.y
     }
 
     // CoreText substitutes proportional Helvetica for a missing font.
