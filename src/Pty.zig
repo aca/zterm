@@ -125,7 +125,11 @@ fn moreOutput(p: Pty, deadline: i64) bool {
 pub fn read(p: Pty, s: *Session) bool {
     var buf: [65536]u8 = undefined;
     var total: usize = 0;
-    const deadline = Session.now() + 500;
+    const start = Session.now();
+    const deadline = start + 500;
+    // Yield once when an urgent frame becomes drawable. If it was already
+    // ready on entry, presentation is blocked and we can batch more output.
+    const already_ready = s.urgent and s.hold_until <= start;
     while (true) {
         const n = c.read(p.fd, &buf, buf.len);
         if (n == 0) return false;
@@ -138,7 +142,9 @@ pub fn read(p: Pty, s: *Session) bool {
         s.output(buf[0..@intCast(n)]);
         total += @intCast(n);
         if (s.pending().len != 0) return true;
-        if (s.urgent or total >= 131072 or Session.now() >= deadline) return true;
+        const now = Session.now();
+        if (!already_ready and s.urgent and s.hold_until <= now) return true;
+        if (total >= 131072 or now >= deadline) return true;
     }
 }
 

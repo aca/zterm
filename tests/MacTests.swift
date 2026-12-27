@@ -349,6 +349,13 @@ final class MacTests: NSObject, NSApplicationDelegate {
     func verifyPixels(_ update: Update) {
         let cw = update.metrics.cw
         let ch = update.metrics.ch
+        // Reusing a style across widths must preserve the following narrow
+        // cell. Both plain copies of the same syllable must span two cells.
+        let run = update.tiles.prefix(7)
+        precondition(run.map { Int($0.x) / cw } == [0, 1, 2, 4, 5, 7, 9])
+        precondition(run.map { $0.width } == [1, 1, 2, 1, 2, 2, 1])
+        precondition(run.prefix(4).allSatisfy { $0.bg == 0x214263 })
+        precondition(run.suffix(3).allSatisfy { $0.bg == update.background })
         let p = readRow(update, columns: 4)
         precondition(p[0] == 0xff21_4263, "RGB background")
         for columns in [0..<cw, (2 * cw)..<(4 * cw)] {

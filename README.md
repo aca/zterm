@@ -79,7 +79,9 @@ When nothing changes, ZTerm waits for events with no cursor blinking or periodic
 
 ZTerm tells programs that it supports left and right margins, so tmux can scroll side-by-side panes without resending every line.
 
-On all three platforms, continuous output is processed with a time budget of 0.5 ms per pass. The time is checked after each chunk of data is processed, so a single batch can exceed this value. The read loop exits immediately on the first output after a key press or when there is a response to send to the program. On macOS, if the PTY is momentarily empty after a pass has read at least 1 KiB, ZTerm waits up to 50 µs for more data to arrive.
+On all three platforms, continuous output is processed with a time budget of 0.5 ms per pass. The time is checked after each chunk of data is processed, so a single batch can exceed this value. The read loop exits immediately when a priority frame becomes ready or when there is a response to send to the program. If the frame is still waiting to be drawn on the next pass, reading resumes with the regular time budget. On macOS, if the PTY is momentarily empty after a pass has read at least 1 KiB, ZTerm waits up to 50 µs for more data to arrive.
+
+All three renderers cache unstyled single- and double-width characters. Within each row, cells with the same style can reuse the resolved colors and attributes.
 
 On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
 

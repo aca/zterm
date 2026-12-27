@@ -44,11 +44,11 @@ def check_burst(root, app):
 
 def child():
     tty.setraw(0)
-    os.write(1, "\033[?25l\033[2J\033[H\033[48;2;33;66;99mAZ한\033[0m"
+    os.write(1, "\033[?25l\033[2J\033[H\033[48;2;33;66;99mAZ한B\033[0m한한X"
                 "\033[?1h\033[?2004h\033[?1002h\033[?1006h\033[6n".encode())
     data = b""
     size = os.get_terminal_size()
-    prefix = (b"\033[1;5R\x02\033OA\r\x7f\033x\x00" + "한글".encode()
+    prefix = (b"\033[1;11R\x02\033OA\r\x7f\033x\x00" + "한글".encode()
               + "\033[200~한글 paste\033[201~".encode() * 2
               + b"\x16\033[<0;1;1M\033[<0;1;1m")
     while True:

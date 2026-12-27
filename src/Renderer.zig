@@ -10,7 +10,7 @@ const metal = @hasDecl(c, "ZTermTile");
 const Font = if (metal) @import("MetalGrid.zig") else @import("Font.zig");
 const Renderer = @This();
 
-const Plain = struct { raw: c.GhosttyCell = 0, cp: u32 = 0, valid: bool = false };
+const Plain = struct { raw: c.GhosttyCell = 0, cp: u32 = 0, width: u8 = 0 };
 const Cursor = c.GhosttyRenderStateCursor;
 const Colors = c.GhosttyRenderStateColors;
 const hidden = std.math.maxInt(usize);
@@ -161,16 +161,23 @@ inline fn getCell(raw: c.GhosttyCell, field: c.GhosttyCellData, comptime T: type
     return out;
 }
 
-// Cache only self-contained unstyled narrow characters. Style IDs may be
+// Style IDs can be reused across pages. Resolve repeated runs within one row.
+const RowStyle = struct {
+    id: c.GhosttyStyleId = 0,
+    cell: Cell = .{},
+};
+
+// Cache only self-contained unstyled characters. Style IDs may be
 // recycled, and a grapheme's extra codepoints live outside its packed cell.
-fn decode(r: *Renderer, raw: c.GhosttyCell, x: usize, colors: *const Colors, cell: *Cell, entry: *Plain) bool {
+fn decode(r: *Renderer, raw: c.GhosttyCell, x: usize, colors: *const Colors, cell: *Cell, entry: *Plain, last: *RowStyle) bool {
     const wide = getCell(raw, c.GHOSTTY_CELL_DATA_WIDE, c.GhosttyCellWide);
     const tag = getCell(raw, c.GHOSTTY_CELL_DATA_CONTENT_TAG, c.GhosttyCellContentTag);
-    const styled = getCell(raw, c.GHOSTTY_CELL_DATA_HAS_STYLING, bool);
+    const id = getCell(raw, c.GHOSTTY_CELL_DATA_STYLE_ID, c.GhosttyStyleId);
+    const styled = id != 0;
     const cluster = tag == c.GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME;
-    if (wide == c.GHOSTTY_CELL_WIDE_WIDE and x + 1 < r.cols) cell.width = 2;
-    if (styled or cluster) check(c.ghostty_render_state_row_cells_select(r.cells, @intCast(x)));
-    if (styled) {
+    const resolve = styled and id != last.id;
+    if (resolve or cluster) check(c.ghostty_render_state_row_cells_select(r.cells, @intCast(x)));
+    if (resolve) {
         var style: c.GhosttyStyle = undefined;
         check(c.ghostty_render_state_row_cells_get(r.cells, c.GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style));
         cell.fg = r.color(colors, style.fg_color, cell.fg);
@@ -178,14 +185,16 @@ fn decode(r: *Renderer, raw: c.GhosttyCell, x: usize, colors: *const Colors, cel
         cell.flags = style.flags;
         if (style.flags & c.GHOSTTY_STYLE_UNDERLINE_MASK != 0)
             cell.line = r.color(colors, style.underline_color, 0xffffffff);
-    }
+        last.* = .{ .id = id, .cell = cell.* };
+    } else if (styled) cell.* = last.cell;
+    if (wide == c.GHOSTTY_CELL_WIDE_WIDE and x + 1 < r.cols) cell.width = 2;
     switch (tag) {
         c.GHOSTTY_CELL_CONTENT_BG_COLOR_RGB => cell.bg = r.pixel(getCell(raw, c.GHOSTTY_CELL_DATA_COLOR_RGB, c.GhosttyColorRgb)),
         c.GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE => cell.bg = r.pixel(colors.palette[getCell(raw, c.GHOSTTY_CELL_DATA_COLOR_PALETTE, u8)]),
         else => if (cell.flags & c.GHOSTTY_STYLE_FLAG_INVISIBLE == 0) {
             cell.cp = getCell(raw, c.GHOSTTY_CELL_DATA_CODEPOINT, u32);
-            if (!styled and !cluster and wide == c.GHOSTTY_CELL_WIDE_NARROW)
-                entry.* = .{ .valid = true, .raw = raw, .cp = cell.cp };
+            if (!styled and !cluster and (wide == c.GHOSTTY_CELL_WIDE_NARROW or cell.width == 2))
+                entry.* = .{ .raw = raw, .cp = cell.cp, .width = cell.width };
         },
     }
     if (cell.flags & c.GHOSTTY_STYLE_FLAG_FAINT != 0)
@@ -231,6 +240,7 @@ fn drawRow(r: *Renderer, y: usize, cursor_x: usize, shape: c.GhosttyCursorStyle,
         r.cursor_x = preedit_x;
         cx = hidden;
     }
+    var last: RowStyle = .{};
     var x: usize = 0;
     while (x < r.cols) {
         if ((metal or wayland) and x == preedit_x) {
@@ -246,14 +256,17 @@ fn drawRow(r: *Renderer, y: usize, cursor_x: usize, shape: c.GhosttyCursorStyle,
         const data = raw.ptr[x];
         const entry = &r.plain[(data *% 11400714819323198485) >> 56];
         var cluster = false;
-        if (entry.valid and entry.raw == data) {
+        if (entry.width == 1 and entry.raw == data) {
             cell.cp = entry.cp;
             // Most dirty rows still contain many unchanged plain cells.
             if (!selected and cx != x and sameCell(prev[x], cell)) {
                 x += 1;
                 continue;
             }
-        } else cluster = r.decode(data, x, colors, &cell, entry);
+        } else if (entry.width == 2 and entry.raw == data and x + 1 < r.cols) {
+            cell.cp = entry.cp;
+            cell.width = 2;
+        } else cluster = r.decode(data, x, colors, &cell, entry, &last);
         const highlight = selected and x <= sel.end_x and x + cell.width > sel.start_x;
         if (highlight != (cell.flags & c.GHOSTTY_STYLE_FLAG_INVERSE != 0)) std.mem.swap(u32, &cell.fg, &cell.bg);
         if (cx >= x and cx < x + cell.width) {
