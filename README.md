@@ -68,6 +68,10 @@ dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 - On Termux:X11, `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
 - It starts with `TERM=xterm-256color` and `COLORTERM=truecolor`. Korean text uses the Fontconfig fallback font. If your system has no Korean font, install one in `~/.local/share/fonts/` and run ZTerm again. Support for complex text shaping and color emoji is limited.
 
+## Colors
+
+The default colors are designed for OLED screens. The background and ANSI black are pure black (`#000000`), so those pixels stay off. Text and the 16 ANSI colors use the muted palette of [zenbones](https://github.com/zenbones-theme/zenbones.nvim) dark, with bright black and bright white adjusted for legibility on black. The rest of the 256-color palette is standard. Programs can still set their own colors, including the background. The defaults are in `src/Theme.zig`.
+
 ## Power and performance
 
 Key input is written to the PTY immediately, and the first output to arrive within 50 ms after that bypasses the FPS limit for regular output. The PTY offers no way to tell a response to input apart from other output that happens at the same time. When a program requests synchronized output, screen updates are held for up to 150 ms.
@@ -90,7 +94,7 @@ On Termux:X11 with MIT-SHM, PTY processing continues while the X server reads th
 | --- | --- | --- |
 | `ZTERM_FPS` | `60` | Maximum refresh rate during heavy output, 1–240 |
 | `ZTERM_PX` | Mac 14, X11/Wayland 18 | Font size, 8–64; points on Mac, pixels on X11, logical pixels on Wayland |
-| `ZTERM_FONT` | Mac Menlo, X11/Wayland DejaVu Sans Mono | Monospace font name |
+| `ZTERM_FONT` | IosevkaTermSlab Nerd Font | Monospace font name. If the default font is not installed, Mac uses Menlo and X11/Wayland uses DejaVu Sans Mono |
 | `ZTERM_VSYNC` | `0` | Set to `1` on Mac to enable display sync |
 | `ZTERM_SHM` | Automatic | Set to `0` on X11 to disable shared memory |
 
@@ -150,6 +154,7 @@ The app implementation and rendering tests are written in Zig. At build time, `z
 | --- | --- |
 | `src/main.zig`, `src/Pty.zig` | Event waiting and frame limiting, child process and PTY communication |
 | `src/Session.zig`, `src/Controls.zig` | libghostty-vt options, frame priority, input queue and encoders |
+| `src/Theme.zig` | Default OLED colors |
 | `src/mac.zig`, `src/MetalGrid.zig` | macOS bridge and changed-cell list |
 | `macos/` | Swift-based AppKit window, input method, Core Text and Metal |
 | `src/wayland.zig`, `src/WlView.zig` | Wayland event loop, frame callbacks and shared memory buffers |

@@ -3,6 +3,7 @@ const std = @import("std");
 const c = @import("c");
 const common = @import("common.zig");
 const Renderer = @import("Renderer.zig");
+const Theme = @import("Theme.zig");
 const check = common.check;
 const Session = @This();
 pub const term = "xterm-256color";
@@ -105,8 +106,7 @@ pub fn init(s: *Session, r: *const Renderer) void {
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SIZE, @ptrCast(&reportSize)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_RENDER_HOLD, @ptrCast(&hold)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_TERMINFO_NAME, &c.GhosttyString{ .ptr = term, .len = term.len }));
-    check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &c.GhosttyColorRgb{ .r = 18, .g = 20, .b = 24 }));
-    check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &c.GhosttyColorRgb{ .r = 222, .g = 226, .b = 232 }));
+    Theme.apply(s.vt);
     s.resize(r);
 }
 

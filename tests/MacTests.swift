@@ -213,8 +213,10 @@ final class MacTests: NSObject, NSApplicationDelegate {
             let start = 2 * m.cw
             let pixels = readRow(update, columns: 6)
             let underline = (m.ch - 2 * Int(m.scale)) * w + start
-            let fg: UInt32 = 0xffde_e2e8
-            let bg: UInt32 = 0xff12_1418
+            // Default colors from src/Theme.zig.
+            let fg: UInt32 = 0xffb4_bdc3
+            let bg: UInt32 = 0xff00_0000
+            let cursor: UInt32 = 0xffc4_cacf
             func mark(_ text: String) {
                 stage += 1
                 view.setMarkedText(text, selectedRange: range, replacementRange: range)
@@ -223,7 +225,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
             case 0:
                 guard update.tiles.contains(where: { $0.cp == 0xd55c }) else { return }
                 initial = pixels
-                precondition(pixels[start] == fg)
+                precondition(pixels[start] == cursor)
                 mark("글자")
             case 1:
                 precondition(pixels[underline..<(underline + 4 * m.cw)].allSatisfy { $0 == fg })
@@ -255,7 +257,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
                 view.insertText("글", replacementRange: range)
             default:
                 guard update.tiles.contains(where: { $0.cp == 0xae00 }) else { return }
-                precondition(pixels[underline] == bg && pixels[4 * m.cw] == fg)
+                precondition(pixels[underline] == bg && pixels[4 * m.cw] == cursor)
                 for row in 0..<(m.ch - 2 * Int(m.scale)) {
                     let span = row * w..<(row * w + 4 * m.cw)
                     precondition(pixels[span] == composing[span], "committing moved or changed the glyph")

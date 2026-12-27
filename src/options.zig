@@ -33,7 +33,7 @@ pub fn parse(argc: c_int, argv: [*:null]?[*:0]u8, r: *Renderer) ?Options {
     }
     _ = c.setlocale(c.LC_CTYPE, "");
     const fps = setting("ZTERM_FPS", 60, 1, 240);
-    const font: [:0]const u8 = common.env("ZTERM_FONT") orelse "DejaVu Sans Mono";
+    const font: [:0]const u8 = common.env("ZTERM_FONT") orelse "IosevkaTermSlab Nerd Font,DejaVu Sans Mono";
     r.init(font.ptr, setting("ZTERM_PX", 18, min_font_size, max_font_size));
     return .{ .command = command, .fps = fps };
 }

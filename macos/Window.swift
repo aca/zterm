@@ -17,7 +17,7 @@ final class TerminalWindow: NSWindow {
         tabbingMode = .disallowed
         titlebarSeparatorStyle = .none
         contentMinSize = NSSize(width: 120, height: 80)
-        backgroundColor = NSColor(srgbRed: 18 / 255, green: 20 / 255, blue: 24 / 255, alpha: 1)
+        backgroundColor = .black
         let host = WindowContent(frame: NSRect(origin: .zero, size: size))
         terminal.setFrameOrigin(NSPoint(x: Self.inset, y: Self.inset))
         terminal.autoresizingMask = [.width, .height]

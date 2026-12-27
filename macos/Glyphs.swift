@@ -18,7 +18,7 @@ final class Metrics {
         let requested = pointSize ?? Int(env["ZTERM_PX"] ?? "") ?? 14
         self.pointSize = min(Self.pointSizes.upperBound, max(Self.pointSizes.lowerBound, requested))
         let size = CGFloat(self.pointSize) * scale
-        let face = CTFontCreateWithName((env["ZTERM_FONT"] ?? "Menlo") as CFString, size, nil)
+        let face = env["ZTERM_FONT"].map { CTFontCreateWithName($0 as CFString, size, nil) } ?? Self.defaultFace(size)
         let traits: [CTFontSymbolicTraits] = [[], .traitBold, .traitItalic, [.traitItalic, .traitBold]]
         fonts = traits.map { CTFontCreateCopyWithSymbolicTraits(face, 0, nil, $0, $0) ?? face }
         var char: UniChar = 77
@@ -27,6 +27,14 @@ final class Metrics {
         cw = max(2, Int(ceil(CTFontGetAdvancesForGlyphs(face, .horizontal, &glyph, nil, 1))))
         baseline = ceil(CTFontGetDescent(face)) + ceil(scale)
         ch = Int(baseline + ceil(CTFontGetAscent(face)) + ceil(scale))
+    }
+
+    // CoreText substitutes proportional Helvetica for a missing font.
+    private static func defaultFace(_ size: CGFloat) -> CTFont {
+        let family = "IosevkaTermSlab Nerd Font"
+        let face = CTFontCreateWithName(family as CFString, size, nil)
+        if CTFontCopyFamilyName(face) as String == family { return face }
+        return CTFontCreateWithName("Menlo" as CFString, size, nil)
     }
 }
 

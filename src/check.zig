@@ -3,6 +3,7 @@ const c = @import("c");
 const std = @import("std");
 const common = @import("common.zig");
 const Renderer = @import("Renderer.zig");
+const Theme = @import("Theme.zig");
 const check = common.check;
 
 var r: Renderer = .{};
@@ -116,7 +117,7 @@ fn testTiles() void {
         frame("");
         const start = (r.font.ch - 2) * stride + r.font.cw;
         const line = pixels[start..][0 .. r.font.cw * 2];
-        for (line) |pixel| expect(pixel == 0xdee2e8);
+        for (line) |pixel| expect(pixel == Theme.foreground);
         expect(area() == 2 * r.font.cw * r.font.ch);
         r.setPreedit(&.{});
         frame("");
