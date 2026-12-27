@@ -83,7 +83,9 @@ On all three platforms, continuous output is processed with a time budget of 0.5
 
 All three renderers cache unstyled single- and double-width characters. Within each row, cells with the same style can reuse the resolved colors and attributes.
 
-On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. A 512-entry cache speeds up repeated Unicode glyphs without combining marks. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+On macOS, only changed cells are redrawn with Metal. The renderer records which columns changed while packing those cells for the GPU. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. A 512-entry cache speeds up repeated Unicode glyphs without combining marks. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+
+Metal stores glyph masks in a texture called an atlas. When it fills up, the renderer can reclaim up to a quarter of its slots, preserving regular ASCII and every mask already referenced by the current frame. If more space is needed, drawing continues with a new texture. The GPU retains the earlier texture until it finishes drawing.
 
 Up to 3 IOSurface images are used in turn, so new input can be drawn while macOS is still displaying an earlier frame. Each image remembers which columns of each row changed while it was not in use, and only those are copied from the newest image before drawing. An image that macOS is still reading is never modified. The memory for each image depends on the window's actual pixel count.
 

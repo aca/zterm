@@ -53,6 +53,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
         if mode == "compose" {
             verifyWindow()
             verifyFrameReuse()
+            verifyAtlasReuse()
             view.offscreen = true
             testComposition()
         } else if mode == "frames" {
@@ -131,6 +132,36 @@ final class MacTests: NSObject, NSApplicationDelegate {
             precondition(window.frame == frame && view.frame == grid)
         }
         print("Title bar visibility, window controls and stable grid passed")
+    }
+
+    func verifyAtlasReuse() {
+        let atlas = Glyphs(device: view.renderer.device, metrics: Metrics(scale: 2, pointSize: 64))
+        var tile = ZTermTile()
+        tile.width = 1
+        tile.cp = 65
+        let ascii = atlas.lookup(tile, marks: [])!
+        tile.width = 2
+        tile.cp = 0xac00
+        var positions = Set<UInt32>()
+        while let position = atlas.lookup(tile, marks: []) {
+            precondition(positions.insert(position).inserted)
+            tile.cp += 1
+        }
+        // Protect every Unicode mask except the last. The last lookup also
+        // populated the direct cache, which must forget the reused position.
+        precondition(!atlas.reclaim(protecting: positions))
+        tile.cp -= 1
+        let slot = atlas.lookup(tile, marks: [])!
+        positions.remove(slot)
+        precondition(atlas.reclaim(protecting: positions))
+        tile.cp += 1
+        precondition(atlas.lookup(tile, marks: []) == slot)
+        tile.cp -= 1
+        precondition(atlas.lookup(tile, marks: []) == nil)
+        tile.width = 1
+        tile.cp = 65
+        precondition(atlas.lookup(tile, marks: []) == ascii)
+        print("Full atlas, protected masks and slot reuse passed")
     }
 
     func verifyFrameReuse() {

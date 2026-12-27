@@ -112,6 +112,8 @@ final class MetalRenderer {
     private var frames: [Frame] = []
     private var front: Frame?
     private var painted: [Range<Int>] = []
+    private var batches: [Batch] = []
+    private static let tileStride = 2 * MemoryLayout<SIMD4<UInt32>>.stride
     #if ZTERM_TEST
         var canvas: MTLTexture? { front?.texture }
         var image: IOSurface? { front?.surface }
@@ -185,34 +187,68 @@ final class MetalRenderer {
         encoder?.endEncoding()
     }
 
-    // Record what this frame changes in the images that don't receive it.
-    // Afterwards, painted holds only the rows that tiles cover without gaps.
-    private func track(_ frame: Update, rows: Int, back: Frame) {
+    private struct Batch {
+        let texture: MTLTexture
+        let tiles: Range<Int>
+    }
+
+    // Pack the GPU buffer and record each row's damage in the same pass.
+    // A frame larger than the atlas can use multiple textures, even mid-row.
+    private func prepare(_ frame: Update, rows: Int, back: Frame) {
+        let m = frame.metrics
         if frame.clear {
             for other in frames where other !== back {
                 for row in other.stale.indices { other.stale[row] = 0..<frame.width }
             }
-            return
+        } else {
+            painted.removeAll(keepingCapacity: true)
+            painted.append(contentsOf: repeatElement(0..<0, count: rows + 1))
         }
-        let m = frame.metrics
-        painted.removeAll(keepingCapacity: true)
-        painted.append(contentsOf: repeatElement(0..<0, count: rows + 1))
-        // Tiles arrive in row order. Accumulate widths locally and update
-        // each image once per row, even when every cell has changed.
-        var i = 0
-        while i < frame.tiles.count {
-            let first = frame.tiles[i]
+        guard !frame.tiles.isEmpty else { return }
+        let bytes = frame.tiles.count * Self.tileStride
+        if (buffer?.length ?? 0) < bytes {
+            buffer = device.makeBuffer(length: max(4096, bytes), options: .storageModeShared)
+        }
+        let data = buffer!.contents().assumingMemoryBound(to: SIMD4<UInt32>.self)
+        var first = 0
+        var end = 0
+        var reclaimed = false
+        while end < frame.tiles.count {
+            let start = frame.tiles[end]
             var cells = 0
             repeat {
-                cells += Int(frame.tiles[i].width)
-                i += 1
-            } while i < frame.tiles.count && frame.tiles[i].y == first.y
-            let last = frame.tiles[i - 1]
-            let row = Int(first.y) / m.ch
-            let span = Int(first.x)..<(Int(last.x) + Int(last.width) * m.cw)
+                let tile = frame.tiles[end]
+                guard let mask = glyphs!.lookup(tile, marks: frame.marks) else {
+                    if !reclaimed {
+                        // Only pay for tracking live masks when the atlas fills.
+                        // Bound this scan to one attempt per texture per frame.
+                        var used = Set<UInt32>()
+                        for i in first..<end { used.insert(data[i * 2].y) }
+                        reclaimed = glyphs!.reclaim(protecting: used)
+                        if reclaimed { continue }
+                    }
+                    if first < end {
+                        batches.append(Batch(texture: glyphs!.texture, tiles: first..<end))
+                    }
+                    glyphs = Glyphs(device: device, metrics: m)
+                    first = end
+                    reclaimed = false
+                    continue
+                }
+                let pos = UInt32(tile.x) | (UInt32(tile.y) << 16)
+                data[end * 2] = SIMD4(pos, mask, UInt32(m.cw) * UInt32(tile.width), UInt32(tile.decorations))
+                data[end * 2 + 1] = SIMD4(tile.fg, tile.bg, tile.line, tile.cursor)
+                cells += Int(tile.width)
+                end += 1
+            } while end < frame.tiles.count && frame.tiles[end].y == start.y
+            if frame.clear { continue }
+            let last = frame.tiles[end - 1]
+            let row = Int(start.y) / m.ch
+            let span = Int(start.x)..<(Int(last.x) + Int(last.width) * m.cw)
             for other in frames where other !== back { other.stale[row].formUnion(span) }
             if cells * m.cw == span.count { painted[row] = span }
         }
+        batches.append(Batch(texture: glyphs!.texture, tiles: first..<end))
     }
 
     func submit(_ frame: Update, done: @escaping (IOSurface?) -> Void) {
@@ -227,7 +263,7 @@ final class MetalRenderer {
             done(nil)
             return
         }
-        track(frame, rows: rows, back: back)
+        prepare(frame, rows: rows, back: back)
         if frame.clear {
             let bg = frame.background
             let pass = MTLRenderPassDescriptor()
@@ -244,39 +280,20 @@ final class MetalRenderer {
         }
         for row in back.stale.indices { back.stale[row] = 0..<0 }
         front = back
-        let stride = 2 * MemoryLayout<SIMD4<UInt32>>.stride
-        let bytes = frame.tiles.count * stride
-        if (buffer?.length ?? 0) < bytes {
-            buffer = device.makeBuffer(length: max(4096, bytes), options: .storageModeShared)
+        for batch in batches {
+            let encoder = command.makeComputeCommandEncoder()!
+            encoder.setComputePipelineState(pipeline)
+            encoder.setBuffer(buffer, offset: batch.tiles.lowerBound * Self.tileStride, index: 0)
+            var size = SIMD2(UInt32(m.ch), UInt32(m.scale))
+            encoder.setBytes(&size, length: 8, index: 1)
+            encoder.setTexture(batch.texture, index: 0)
+            encoder.setTexture(back.texture, index: 1)
+            encoder.dispatchThreadgroups(
+                MTLSize(width: batch.tiles.count, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            encoder.endEncoding()
         }
-        var first = 0
-        while first < frame.tiles.count {
-            let data = buffer!.contents().assumingMemoryBound(to: SIMD4<UInt32>.self)
-            var end = first
-            while end < frame.tiles.count {
-                let tile = frame.tiles[end]
-                guard let mask = glyphs!.lookup(tile, marks: frame.marks) else { break }
-                let pos = UInt32(tile.x) | (UInt32(tile.y) << 16)
-                data[end * 2] = SIMD4(pos, mask, UInt32(m.cw) * UInt32(tile.width), UInt32(tile.decorations))
-                data[end * 2 + 1] = SIMD4(tile.fg, tile.bg, tile.line, tile.cursor)
-                end += 1
-            }
-            if end > first {
-                let encoder = command.makeComputeCommandEncoder()!
-                encoder.setComputePipelineState(pipeline)
-                encoder.setBuffer(buffer, offset: first * stride, index: 0)
-                var size = SIMD2(UInt32(m.ch), UInt32(m.scale))
-                encoder.setBytes(&size, length: 8, index: 1)
-                encoder.setTexture(glyphs!.texture, index: 0)
-                encoder.setTexture(back.texture, index: 1)
-                encoder.dispatchThreadgroups(
-                    MTLSize(width: end - first, height: 1, depth: 1),
-                    threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-                encoder.endEncoding()
-            }
-            if end < frame.tiles.count { glyphs = Glyphs(device: device, metrics: m) }
-            first = end
-        }
+        batches.removeAll(keepingCapacity: true)
         command.addCompletedHandler { done($0.status == .completed ? back.surface : nil) }
         command.commit()
     }

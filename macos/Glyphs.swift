@@ -42,8 +42,8 @@ final class Metrics {
     }
 }
 
-// A single channel per pixel. A full atlas is retired with its command buffer,
-// so even a frame containing thousands of unique glyphs never reuses live slots.
+// A single channel per pixel. Only one frame is in flight, so slots from
+// previous frames can be reused once we know this frame does not need them.
 final class Glyphs {
     private struct Key: Hashable {
         let cp: UInt32
@@ -57,6 +57,7 @@ final class Glyphs {
     private let columns: Int
     private let capacity: Int
     private var cache: [Key: UInt32] = [:]
+    private var free: [UInt32] = []
     // Four font styles, one slot per ASCII code. The table lives exactly
     // as long as its atlas so positions cannot survive an atlas rollover.
     private var ascii = [UInt32](repeating: .max, count: 4 * 128)
@@ -115,6 +116,26 @@ final class Glyphs {
         return position
     }
 
+    // Reclaim at most a quarter of a full atlas. Leave single-cell ASCII
+    // in place so its direct lookup table remains valid.
+    func reclaim(protecting used: Set<UInt32>) -> Bool {
+        let limit = max(1, capacity / 4)
+        var victims: [Key] = []
+        for (key, position) in cache {
+            if key.cp < 128 && key.width == 1 && key.suffix == nil { continue }
+            if used.contains(position) { continue }
+            victims.append(key)
+            if victims.count == limit { break }
+        }
+        for key in victims {
+            let position = cache.removeValue(forKey: key)!
+            let index = Int(key.cp) % recent.count
+            if recent[index].position == position { recent[index] = Recent() }
+            free.append(position)
+        }
+        return !free.isEmpty
+    }
+
     private func resolve(_ tile: ZTermTile, marks: [UInt32]) -> UInt32? {
         let start = Int(tile.markStart)
         let suffix =
@@ -126,8 +147,10 @@ final class Glyphs {
 
         let w = metrics.cw * Int(tile.width)
         let h = metrics.ch
-        let x = cache.count % columns * metrics.cw * 2
-        let y = cache.count / columns * h
+        let position = free.popLast() ?? UInt32(
+            (cache.count % columns * metrics.cw * 2) | ((cache.count / columns * h) << 16))
+        let x = Int(position & 0xffff)
+        let y = Int(position >> 16)
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
         mask.clear(rect)
         if !drawBorder(tile.cp, w, h) {
@@ -144,7 +167,6 @@ final class Glyphs {
         texture.replace(
             region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0,
             withBytes: mask.data!, bytesPerRow: mask.bytesPerRow)
-        let position = UInt32(x | (y << 16))
         cache[key] = position
         return position
     }
