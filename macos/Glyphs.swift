@@ -1,0 +1,134 @@
+import AppKit
+import CoreText
+import Metal
+
+// Use device pixels for all terminal geometry, including PTY size reports.
+struct Metrics {
+    let fonts: [CTFont]
+    let cw: Int
+    let ch: Int
+    let baseline: CGFloat
+    let scale: CGFloat
+
+    init(scale: CGFloat) {
+        self.scale = scale
+        let env = ProcessInfo.processInfo.environment
+        let size = CGFloat(min(64, max(8, Int(env["ZTERM_PX"] ?? "") ?? 14))) * scale
+        let face = CTFontCreateWithName((env["ZTERM_FONT"] ?? "Menlo") as CFString, size, nil)
+        let traits: [CTFontSymbolicTraits] = [[], .traitBold, .traitItalic, [.traitItalic, .traitBold]]
+        fonts = traits.map { CTFontCreateCopyWithSymbolicTraits(face, 0, nil, $0, $0) ?? face }
+        var char: UniChar = 77
+        var glyph: CGGlyph = 0
+        CTFontGetGlyphsForCharacters(face, &char, &glyph, 1)
+        cw = max(2, Int(ceil(CTFontGetAdvancesForGlyphs(face, .horizontal, &glyph, nil, 1))))
+        baseline = ceil(CTFontGetDescent(face)) + ceil(scale)
+        ch = Int(baseline + ceil(CTFontGetAscent(face)) + ceil(scale))
+    }
+}
+
+// A single channel per pixel. A full atlas is retired with its command buffer,
+// so even a frame containing thousands of unique glyphs never reuses live slots.
+final class Glyphs {
+    private struct Key: Hashable {
+        let cp: UInt32
+        let style: UInt8
+        let width: UInt8
+        let suffix: String?
+    }
+    let texture: MTLTexture
+    private let metrics: Metrics
+    private let mask: CGContext
+    private let columns: Int
+    private let capacity: Int
+    private var cache: [Key: UInt32] = [:]
+    // Four font styles, one slot per ASCII code. The table lives exactly
+    // as long as its atlas so positions cannot survive an atlas rollover.
+    private var ascii = [UInt32](repeating: .max, count: 4 * 128)
+
+    init(device: MTLDevice, metrics: Metrics) {
+        self.metrics = metrics
+        let size = 2048
+        let w = metrics.cw * 2
+        let h = metrics.ch
+        columns = size / w
+        capacity = columns * (size / h)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: size, height: size, mipmapped: false)
+        desc.usage = .shaderRead
+        texture = device.makeTexture(descriptor: desc)!
+        mask = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        mask.setShouldSmoothFonts(false)
+        mask.setShouldAntialias(true)
+        mask.setFillColor(gray: 1, alpha: 1)
+    }
+
+    func lookup(_ tile: ZTermTile, marks: [UInt32]) -> UInt32? {
+        if tile.cp == 0 || tile.cp == 32 { return .max }
+        if tile.cp < 128, tile.width == 1, tile.markCount == 0 {
+            let index = Int(tile.style) * 128 + Int(tile.cp)
+            if ascii[index] != .max { return ascii[index] }
+            guard let position = resolve(tile, marks: marks) else { return nil }
+            ascii[index] = position
+            return position
+        }
+        return resolve(tile, marks: marks)
+    }
+
+    private func resolve(_ tile: ZTermTile, marks: [UInt32]) -> UInt32? {
+        let start = Int(tile.markStart)
+        let suffix =
+            tile.markCount == 0
+            ? nil : String(decoding: marks[start..<(start + Int(tile.markCount))], as: UTF32.self)
+        let key = Key(cp: tile.cp, style: tile.style, width: tile.width, suffix: suffix)
+        if let position = cache[key] { return position }
+        if cache.count >= capacity { return nil }
+
+        let w = metrics.cw * Int(tile.width)
+        let h = metrics.ch
+        let x = cache.count % columns * metrics.cw * 2
+        let y = cache.count / columns * h
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        mask.clear(rect)
+        if !drawBorder(tile.cp, w, h) {
+            let text = String(Unicode.Scalar(tile.cp) ?? "\u{fffd}") + (suffix ?? "")
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: metrics.fonts[Int(tile.style)],
+                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+            let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+            mask.textPosition = CGPoint(x: floor((Double(w) - advance) / 2), y: metrics.baseline)
+            CTLineDraw(line, mask)
+        }
+        texture.replace(
+            region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0,
+            withBytes: mask.data!, bytesPerRow: mask.bytesPerRow)
+        let position = UInt32(x | (y << 16))
+        cache[key] = position
+        return position
+    }
+
+    // Extend tmux's single-line borders right to the edge of each cell.
+    private func drawBorder(_ cp: UInt32, _ w: Int, _ h: Int) -> Bool {
+        guard (0x2500...0x253c).contains(cp), let scalar = Unicode.Scalar(cp) else { return false }
+        let n = "│└┘├┤┴┼".unicodeScalars.contains(scalar)
+        let s = "│┌┐├┤┬┼".unicodeScalars.contains(scalar)
+        let e = "─┌└├┬┴┼".unicodeScalars.contains(scalar)
+        let west = "─┐┘┤┬┴┼".unicodeScalars.contains(scalar)
+        let t = Int(metrics.scale)
+        let x = (w - t) / 2
+        let y = (h - t) / 2
+        if n || s {
+            let bottom = s ? 0 : y
+            mask.fill(CGRect(x: x, y: bottom, width: t, height: (n ? h : y + t) - bottom))
+        }
+        if e || west {
+            let left = west ? 0 : x
+            mask.fill(CGRect(x: left, y: y, width: (e ? w : x + t) - left, height: t))
+        }
+        return n || s || e || west
+    }
+}

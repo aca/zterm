@@ -1,0 +1,6 @@
+/build/
+/dist/
+/zterm
+/.zig-cache/
+/zig-out/
+/zterm-wayland

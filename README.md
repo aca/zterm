@@ -1,0 +1,205 @@
+# zterm
+
+A single-window terminal that starts your default shell. It is made for tmux users, so it leaves out tabs, splits, and scrollback. Installing tmux is optional.
+
+All three platforms share a Zig core and libghostty-vt. Android (on Termux:X11) and Linux PCs (on native Wayland) render with FreeType and the CPU. Each system handles final screen composition. macOS uses AppKit and Metal.
+
+## Running on a Wayland PC
+
+After installing, run `zterm` from a terminal on the PC. The default window has no title bar; use your window manager's shortcuts to move and resize it. XWayland and `DISPLAY` are not needed.
+
+You can also launch it remotely if the same user account has a Wayland session open and `XDG_RUNTIME_DIR` is set in the SSH environment. In the example below, `root` is the SSH alias for the PC. The window opens on the PC's screen, and the SSH connection stays open until you close the window.
+
+```sh
+ssh root zterm
+```
+
+If `WAYLAND_DISPLAY` is not set, the default socket `wayland-0` is used. If you use a different socket, specify its actual name, as in `ssh root 'WAYLAND_DISPLAY=wayland-1 zterm'`.
+
+- Dragging over text copies it to the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.
+- `Ctrl+Shift+V` or `Shift+Insert` pastes up to 1 MiB of UTF-8 text, following the program's bracketed paste setting.
+- Korean input requires an input method and compositor support for `text-input-v3`. Text being composed is only shown on screen, underlined; only committed text is sent to the PTY.
+
+## Running on macOS
+
+Built for Apple Silicon and macOS 14 or later. Open `dist/ZTerm.app`, or extract it from the ZIP and move it to the Applications folder. It is ad-hoc signed locally and is not notarized by Apple. XQuartz and a separate libghostty installation are not needed.
+
+```sh
+open dist/ZTerm.app
+dist/ZTerm.app/Contents/MacOS/ZTerm zsh
+```
+
+- The title bar and window buttons hide automatically. Move the pointer into the top 5 pt of the window to reveal the title bar. Drag the title bar to move the window, or drag a corner to resize it. Even while the title bar is hidden, `⌘M` minimizes the window and `⌘W` closes it.
+- Copy dragged text with `⌘C` and paste with `⌘V`. If a program is using the mouse, hold `Shift` while dragging. `Option` is passed to the terminal as the Alt key.
+- While composing Korean, the full two-cell width of the current character is underlined. When you commit it, the underline disappears in place. Glyphs are cached as monochrome masks drawn with Core Text, so color emoji support is limited.
+- Metal display sync is off by default for faster input response. If you see screen tearing, run `ZTERM_VSYNC=1 dist/ZTerm.app/Contents/MacOS/ZTerm`.
+
+## Installing on Android ARM64
+
+Install the Android app by following the [Termux:X11 setup instructions](https://github.com/termux/termux-x11#setup-instructions). Move `dist/zterm_0.3.6_aarch64.deb` to your Termux home directory, then run the commands below. The package uses the standard Termux path, `/data/data/com.termux/files/usr`.
+
+```sh
+cd ~
+pkg update
+pkg install x11-repo
+pkg install termux-x11-nightly
+apt install ./zterm_0.3.6_aarch64.deb
+termux-x11 :1 -xstartup "zterm"
+```
+
+If an X server is already running on `:1`, open it with `DISPLAY=:1 zterm`. Without a window manager, it fills the X screen and follows screen size changes. With a window manager, it starts in a window of at most 96 columns by 28 rows.
+
+## Usage
+
+When run without arguments, it opens the shell specified by `$SHELL`. If that is unset or empty, it runs `sh`. ZTerm does not create or attach to tmux sessions automatically.
+
+To use tmux, run `tmux` in the shell that opens. You can also pass the program to run as arguments to ZTerm.
+
+```sh
+DISPLAY=:1 zterm
+DISPLAY=:1 zterm tmux
+dist/ZTerm.app/Contents/MacOS/ZTerm tmux
+```
+
+- In tmux with the default key bindings, press `Ctrl+b` then `[` to view history, and `q` to leave it. `Ctrl+b` then `d` detaches and returns you to the shell. If you passed tmux as an argument to ZTerm, detaching closes the window.
+- Clicks, drags, and wheel events are passed to programs that enable mouse reporting. To use this in tmux, run `tmux set -g mouse on`.
+- On Termux:X11, dragging over text copies it to the X11 primary selection and the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.
+- On Termux:X11, `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
+- It starts with `TERM=xterm-256color` and `COLORTERM=truecolor`. Korean text uses the Fontconfig fallback font. If your system has no Korean font, install one in `~/.local/share/fonts/` and run ZTerm again. Support for complex text shaping and color emoji is limited.
+
+## Power and performance
+
+Key input is written to the PTY immediately, and the first output to arrive within 50 ms after that bypasses the FPS limit for regular output. The PTY offers no way to tell a response to input apart from other output that happens at the same time. When a program requests synchronized output, screen updates are held for up to 150 ms.
+
+When nothing changes, ZTerm waits for events with no cursor blinking or periodic redraws. When the system reports that the window is hidden or fully covered, ZTerm keeps processing PTY output but pauses drawing. The libghostty-vt scrollback limit is fixed at 0 bytes. If you need earlier output, let tmux or another program manage the history. Kitty image storage is also disabled.
+
+On all three platforms, continuous output is processed with a time budget of 0.5 ms per pass. The time is checked after each chunk of data is processed, so a single batch can exceed this value. The read loop exits immediately on the first output after a key press or when there is a response to send to the program. On macOS, if the PTY is momentarily empty after a pass has read at least 1 KiB, ZTerm waits up to 50 µs for more data to arrive.
+
+On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. The finished screen is copied to the display texture within the GPU. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+
+In the default asynchronous display mode, up to 3 display buffers are used so that new input can be shown even while macOS is still displaying an earlier frame. With `ZTERM_VSYNC=1`, up to 2 are used. The memory for the one additional buffer depends on the window's actual pixel count.
+
+In addition to basic ASCII, Termux:X11 and Wayland cache up to 256 glyphs that differ in color, weight, slant, or width. Korean text and tmux borders use this cache too. Pixel memory is allocated only when needed. If only the two ends of the status line change, the area in between is skipped, and when the same range changes in adjacent rows, it is sent in one transfer.
+
+On Wayland, `wl_shm` buffers are reused. If the compositor is still reading the previous buffer, a second one is allocated. When switching buffers, only the accumulated changed regions are copied; if the region list overflows, the whole buffer is synchronized. Regular output waits for the frame callback, while the first response to key input is submitted immediately if a buffer is free.
+
+On Termux:X11 with MIT-SHM, PTY processing continues while the X server reads the previous frame. If shared memory cannot be attached, ZTerm falls back to XPutImage.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `ZTERM_FPS` | `60` | Maximum refresh rate during heavy output, 1–240 |
+| `ZTERM_PX` | Mac 14, X11/Wayland 18 | Font size, 8–64; points on Mac, pixels on X11, logical pixels on Wayland |
+| `ZTERM_FONT` | Mac Menlo, X11/Wayland DejaVu Sans Mono | Monospace font name |
+| `ZTERM_VSYNC` | `0` | Set to `1` on Mac to enable display sync |
+| `ZTERM_SHM` | Automatic | Set to `0` on X11 to disable shared memory |
+
+```sh
+DISPLAY=:1 ZTERM_FPS=30 ZTERM_PX=22 zterm
+```
+
+## Building from source
+
+### macOS
+
+Uses Zig 0.17.1, Xcode Command Line Tools, and an adjacent `../ghostty` source tree. For a different path, set `GHOSTTY=/path/to/ghostty`. The tested Ghostty revision is `277bf810a`.
+
+```sh
+make mac
+make mac-test
+make mac-zip
+```
+
+`make` builds the Mac app, and `make install` copies it to `~/Applications/ZTerm.app`.
+
+### Linux Wayland
+
+Requires Zig 0.17.1, a C compiler, make, pkg-config, libghostty-vt 1.1, wayland-client, wayland-cursor, wayland-scanner, wayland-protocols, xkbcommon, Fontconfig, and FreeType. The Wayland protocol code is generated at build time.
+
+```sh
+make wayland
+./zterm-wayland
+make wayland-install PREFIX="$HOME/.local"
+```
+
+If libghostty-vt is not installed on the system but you have an adjacent `../ghostty` source tree or a prebuilt `build/vt`, set `LOCAL_VT=1`. On a NixOS PC with Zig on the PATH, you can build and install with the following command.
+
+```sh
+nix-shell -p pkg-config wayland wayland-scanner wayland-protocols libxkbcommon fontconfig freetype \
+  --run 'make LOCAL_VT=1 wayland-install PREFIX="$HOME/.local"'
+```
+
+### Termux
+
+Build in a source directory inside your Termux home. These instructions are based on Zig 0.17.1 and libghostty-vt 1.1. Zig is not needed to run the installed package.
+
+```sh
+pkg install x11-repo
+pkg install zig clang make pkg-config libghostty-vt libx11 libxext libandroid-shmem fontconfig freetype ttf-dejavu
+make -j2
+make install PREFIX="$PREFIX"
+```
+
+The app implementation and rendering tests are written in Zig. At build time, `zig translate-c` reads the external headers collected in `src/imports.h` to generate bindings, and the system linker links the result. After updating library headers, run `make clean` and rebuild.
+
+`make deb` creates a package for the device. When working on another system with an adjacent Ghostty source tree, have the Zig version that matches that checkout and the X11, Xext, Fontconfig, and FreeType development packages ready. `make LOCAL_VT=1` statically links a libghostty-vt built from `../ghostty` with only the required features enabled. If you modify the adjacent Ghostty source, run `make clean` to remove the old library, then rebuild.
+
+### Source layout
+
+| File | Role |
+| --- | --- |
+| `src/main.zig`, `src/Pty.zig` | Event waiting and frame limiting, child process and PTY communication |
+| `src/Session.zig`, `src/Controls.zig` | libghostty-vt options, frame priority, input queue and encoders |
+| `src/mac.zig`, `src/MetalGrid.zig` | macOS bridge and changed-cell list |
+| `macos/` | Swift-based AppKit window, input method, Core Text and Metal |
+| `src/wayland.zig`, `src/WlView.zig` | Wayland event loop, frame callbacks and shared memory buffers |
+| `src/WlInput.zig`, `src/WlText.zig`, `src/WlClipboard.zig` | Wayland keyboard, mouse, input method and clipboard |
+| `src/Input.zig` | Keyboard, XIM, mouse and clipboard |
+| `src/Renderer.zig`, `src/Font.zig` | Changed-region calculation, glyph cache and CPU rendering |
+| `src/View.zig` | X11 window and image transfer |
+
+## Verification
+
+- `make mac-ime-test` checks the underline width during Korean composition, and the display after commit and cancel, in the Metal output without needing the Mac's display to be on.
+- All three platforms check the default shell, the `sh` fallback, and explicitly specified commands and arguments. Tests of real tmux splits and reattaching run only when tmux is installed.
+- On Mac, `make test` checks a real window, Metal pixels, the PTY, and delivery of composed strings. It requires Python 3. Keep the display on and the test window visible during the test. It sets the regular output cap to 1 FPS and has the PTY child echo back 30 synthetic key events. It measures from the test window's `keyDown` call to the GPU completion callback and Metal's `presentedTime`. The physical keyboard, panel response, and tmux's own latency are not included. You can compare with `ZTERM_VSYNC=1 make mac-test`.
+- `make wayland-test` checks a real PTY, keyboard input, Korean, the clipboard, screen colors, resizing, and tmux in a separate Sway session with XWayland disabled. It requires Python 3, Sway, wtype, grim, and wl-clipboard. The underline during Korean composition and cancellation are verified separately using renderer pixels.
+- `make bench` and `make wayland-bench` verify rendering, then repeat output updates on a 120×40 screen: a single cell, 40 rows, both ends of the status line, a scrolling log, and output mixing colors and Korean. They print CPU time per frame and, for some workloads, the updated area. Screen transfer time and device power are not included.
+- `make x11-test` verifies CPU rendering, that scrollback stays at 0 rows after 10,000 lines of output, input prioritization, and X11 input. It requires Python 3, Xvfb, xdotool, xwd, xclip, and a UTF-8 locale. It uses a separate X server and a temporary tmux socket.
+- `make OPT=safe test` runs the tests with Zig runtime safety checks enabled. The default build is `OPT=fast`. If you use an adjacent Ghostty, set `LOCAL_VT=1` for tests and benchmarks too.
+
+### Comparing with Alacritty on Mac
+
+Build with `make mac` and have `alacritty` on your PATH. When the test windows open, do not type in them or resize them.
+
+```sh
+python3 tests/bench_mac.py > direct.json
+python3 tests/bench_mac.py --tmux > tmux.json
+python3 tests/bench_mac.py --load --tmux > tmux-load.json
+```
+
+The two apps are run in alternating order. The benchmark sends the space key only to the test window and records when the PTY reads it and when the color change appears in WindowServer. Measuring input requires the Accessibility and Screen Recording permissions. No images are saved. `--tmux` measures only input, on a temporary server. `--pty` measures only output, without either permission.
+
+`--load` measures input latency while sending 8 KiB of scrolling output every 4 ms in the upper part of the screen. Adding `--baseline /path/to/ZTerm.app/Contents/MacOS/ZTerm` compares against the specified ZTerm executable instead of Alacritty.
+
+Output time runs from the start of sending 65,536 lines to the cursor position response. CPU time covers only the terminal process. In the JSON, `summary` contains the median and 95th percentile in milliseconds, and `runs` contains the individual measurements.
+
+## Rebuilding the ARM64 package on a PC
+
+On the host, have Zig 0.17.1, Clang with AArch64 support, LLD, llvm-readelf, make, and dpkg-deb ready. Download the `.deb` files for the packages below from the Termux ARM64 repository and collect them in an empty directory. Use packages from the same repository snapshot.
+
+```text
+ndk-sysroot ndk-multilib libcompiler-rt libghostty-vt
+libx11 libxext xorgproto libandroid-shmem freetype fontconfig
+```
+
+This example assumes the files are in `packages/` at the project root.
+
+```sh
+mkdir -p build/android
+for file in packages/*.deb; do
+    dpkg-deb -x "$file" build/android
+done
+sh termux/cross-aarch64.sh "$PWD/build/android/data/data/com.termux/files/usr"
+```
+
+The result is `dist/zterm_<version>_aarch64.deb`. This process is not needed if you build directly on the device.

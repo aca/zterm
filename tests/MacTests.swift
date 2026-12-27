@@ -1,0 +1,302 @@
+import AppKit
+import Metal
+
+// Drive only our own responder. No global event taps or accessibility permission.
+@main
+final class MacTests: NSObject, NSApplicationDelegate {
+    var window: TerminalWindow!
+    var view: Terminal!
+    var sent: Double = 0
+    var completed = [Double]()
+    var presented = [Double]()
+    var expecting: UInt32 = 0
+    var checkedPixels = false
+    var finished = false
+
+    static func main() {
+        let app = NSApplication.shared
+        let test = MacTests()
+        app.setActivationPolicy(.accessory)
+        app.delegate = test
+        withExtendedLifetime(test) { app.run() }
+        exit(1)
+    }
+
+    func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: mods,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: chars, charactersIgnoringModifiers: chars,
+            isARepeat: false, keyCode: code)!
+        view.keyDown(with: event)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let mode = CommandLine.arguments[1]
+        let rect = NSRect(x: 0, y: 0, width: 720, height: 380)
+        let renderer = try! MetalRenderer()
+        let metrics = Metrics(scale: NSScreen.main?.backingScaleFactor ?? 1)
+        view = Terminal(frame: rect, metrics: metrics, renderer: renderer)
+        window = TerminalWindow(terminal: view)
+        window.setFrameTopLeftPoint(NSPoint(x: 10, y: 540))
+        window.makeFirstResponder(view)
+        if mode == "compose" {
+            verifyWindow()
+            verifyFrameReuse()
+            view.offscreen = true
+            testComposition()
+        } else if mode == "echo" {
+            view.onFrame = { [self] update in
+                if !checkedPixels, update.tiles.contains(where: { $0.cp == 65 && $0.bg == 0x214263 }) {
+                    verifyPixels(update)
+                    checkedPixels = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
+                        verifyInputs()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in sendEcho() }
+                    }
+                }
+                if !finished && expecting != 0 && update.tiles.contains(where: { $0.cp == expecting }) {
+                    completed.append((CACurrentMediaTime() - sent) * 1000)
+                }
+            }
+            renderer.onPresent = { [self] tiles, time in
+                guard !finished, expecting != 0, tiles.contains(where: { $0.cp == expecting }) else {
+                    return
+                }
+                if time > sent { presented.append((time - sent) * 1000) }
+                if completed.count >= 30 {
+                    finished = true
+                    report()
+                    window.setContentSize(NSSize(width: 540, height: 300))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in key(12, "q") }
+                    return
+                }
+                // Sweep through refresh phases instead of typing on every vblank.
+                let offset = (completed.count * 7) % 17
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(offset)) { [self] in sendEcho()
+                }
+            }
+        } else {
+            // The Python driver explicitly starts tmux with a private socket.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [self] in
+                if mode == "split" {
+                    key(11, "b", .control)
+                    key(39, "\"", .shift)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+                    key(11, "b", .control)
+                    key(2, "d")
+                    finished = true
+                }
+            }
+        }
+        view.onExit = { [self] in exit(finished ? 0 : 1) }
+        view.start(CommandLine.unsafeArgv.advanced(by: 2))
+        if !view.offscreen {
+            window.ignoresMouseEvents = true
+            window.level = .floating
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [self] in
+            print("timeout", checkedPixels, completed.count, presented.count)
+            exit(2)
+        }
+    }
+
+    func verifyWindow() {
+        let frame = window.frame
+        let grid = view.frame
+        let host = window.contentView!
+        precondition(window.styleMask.contains([.titled, .fullSizeContentView, .resizable]))
+        precondition(window.titleVisibility == .hidden)
+        precondition(host.trackingAreas.contains { $0.rect.maxY == grid.minY })
+        for visible in [false, true, false] {
+            window.showTitlebar(visible)
+            host.layoutSubtreeIfNeeded()
+            precondition(window.titlebarAppearsTransparent == !visible)
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                precondition(window.standardWindowButton(button)?.isHidden == !visible)
+            }
+            precondition(window.frame == frame && view.frame == grid)
+        }
+        print("Title bar visibility, window controls and stable grid passed")
+    }
+
+    func verifyFrameReuse() {
+        let snapshot = Update(width: 720, height: 380, metrics: view.metrics)
+        var tile = ZTermTile()
+        tile.cp = 65
+        tile.width = 1
+        tile.markCount = 1
+        let marks: [UInt32] = [0x301]
+        func load(_ value: ZTermTile) {
+            withUnsafePointer(to: value) { ptr in
+                marks.withUnsafeBufferPointer { buffer in
+                    var frame = ZTermFrame()
+                    frame.tiles = ptr
+                    frame.count = 1
+                    frame.marks = buffer.baseAddress
+                    frame.markCount = Int32(value.markCount)
+                    snapshot.load(frame)
+                }
+            }
+        }
+        load(tile)
+        let tileStorage = snapshot.tiles.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+        let markStorage = snapshot.marks.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+        tile.markCount = 0
+        load(tile)
+        precondition(snapshot.marks.isEmpty)
+        let atlas = Glyphs(device: view.renderer.device, metrics: view.metrics)
+        let plain = atlas.lookup(tile, marks: [])!
+        tile.style = 1
+        precondition(atlas.lookup(tile, marks: [])! != plain)
+        tile.style = 0
+        tile.markCount = 1
+        load(tile)
+        precondition(snapshot.marks == marks)
+        precondition(snapshot.tiles.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) } == tileStorage)
+        precondition(snapshot.marks.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) } == markStorage)
+        precondition(atlas.lookup(tile, marks: marks)! != plain)
+        tile.markCount = 0
+        precondition(atlas.lookup(tile, marks: [])! == plain)
+        print("Reusable snapshots, ASCII styles and combining marks passed")
+    }
+
+    func sendEcho() {
+        expecting = expecting == 97 ? 98 : 97
+        sent = CACurrentMediaTime()
+        if expecting == 97 { key(0, "a") } else { key(11, "b") }
+    }
+
+    func verifyInputs() {
+        key(11, "b", .control)
+        key(126, "\u{f700}")
+        key(36, "\r")
+        key(51, "\u{7f}")
+        key(7, "x", .option)
+        key(49, " ", .control)
+        let range = NSRange(location: 0, length: 0)
+        view.setMarkedText("한", selectedRange: range, replacementRange: range)
+        view.insertText("한글", replacementRange: range)
+        var paste = Array("paste".utf8)
+        zterm_paste(&paste, 5)
+        zterm_pointer(2, 2, 1, 0, false, true)
+        zterm_pointer(2, 2, 1, 0, false, false)
+        zterm_pointer(0, 0, 1, 1, false, true)
+        zterm_pointer(Int32(view.metrics.cw + 1), 0, 1, 1, false, false)
+        var n = 0
+        let selection = zterm_copy(&n)!
+        precondition(String(decoding: UnsafeBufferPointer(start: selection, count: n), as: UTF8.self) == "AZ")
+        view.pump()
+    }
+
+    // The child starts with a committed Korean syllable and a one-cell block
+    // cursor. Exercise multi-cell preedit, shrinking, cancellation and commit.
+    func testComposition() {
+        let range = NSRange(location: 0, length: 0)
+        var stage = 0
+        var initial: [UInt32] = []
+        var composing: [UInt32] = []
+        view.onFrame = { [self] update in
+            let m = update.metrics
+            let w = 6 * m.cw
+            let start = 2 * m.cw
+            let pixels = readRow(update, columns: 6)
+            let underline = (m.ch - 2 * Int(m.scale)) * w + start
+            let fg: UInt32 = 0xffde_e2e8
+            let bg: UInt32 = 0xff12_1418
+            func mark(_ text: String) {
+                stage += 1
+                view.setMarkedText(text, selectedRange: range, replacementRange: range)
+            }
+            switch stage {
+            case 0:
+                guard update.tiles.contains(where: { $0.cp == 0xd55c }) else { return }
+                initial = pixels
+                precondition(pixels[start] == fg)
+                mark("글자")
+            case 1:
+                precondition(pixels[underline..<(underline + 4 * m.cw)].allSatisfy { $0 == fg })
+                mark("글")
+            case 2:
+                precondition(pixels[start] == bg && pixels[start + m.cw] == bg)
+                precondition(pixels[underline..<(underline + 2 * m.cw)].allSatisfy { $0 == fg })
+                precondition(pixels[underline + 2 * m.cw] == bg)
+                precondition(pixels[underline + w * Int(m.scale)] == bg)
+                composing = pixels
+                stage += 1
+                view.unmarkText()
+            case 3:
+                precondition(pixels == initial, "cancellation must restore the exact previous row")
+                mark("글")
+            case 4:
+                precondition(pixels == composing, "decomposed Hangul must use the same cell width")
+                stage += 1
+                view.insertText("글", replacementRange: range)
+            default:
+                guard update.tiles.contains(where: { $0.cp == 0xae00 }) else { return }
+                precondition(pixels[underline] == bg && pixels[4 * m.cw] == fg)
+                for row in 0..<(m.ch - 2 * Int(m.scale)) {
+                    let span = row * w..<(row * w + 4 * m.cw)
+                    precondition(pixels[span] == composing[span], "committing moved or changed the glyph")
+                }
+                print("Hangul composition, full-width underline, cancellation and commit passed")
+                finished = true
+                view.stop()
+            }
+        }
+    }
+
+    func readRow(_ update: Update, columns: Int) -> [UInt32] {
+        let r = view.renderer
+        let command = r.device.makeCommandQueue()!.makeCommandBuffer()!
+        let blit = command.makeBlitCommandEncoder()!
+        let cw = update.metrics.cw
+        let ch = update.metrics.ch
+        let width = columns * cw
+        let stride = ((width * 4 + 255) / 256) * 256
+        let data = r.device.makeBuffer(length: stride * ch, options: .storageModeShared)!
+        blit.copy(
+            from: r.canvas!, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+            sourceSize: MTLSize(width: width, height: ch, depth: 1), to: data, destinationOffset: 0,
+            destinationBytesPerRow: stride, destinationBytesPerImage: stride * ch)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        let p = data.contents().assumingMemoryBound(to: UInt32.self)
+        var row: [UInt32] = []
+        for y in 0..<ch {
+            row.append(contentsOf: UnsafeBufferPointer(start: p + y * stride / 4, count: width))
+        }
+        return row
+    }
+
+    func verifyPixels(_ update: Update) {
+        let cw = update.metrics.cw
+        let ch = update.metrics.ch
+        let p = readRow(update, columns: 4)
+        precondition(p[0] == 0xff21_4263, "RGB background")
+        for columns in [0..<cw, (2 * cw)..<(4 * cw)] {
+            let ink = (0..<ch).contains { y in
+                columns.contains { x in p[y * 4 * cw + x] != p[columns.lowerBound] }
+            }
+            precondition(ink, "Missing ASCII or Korean mask")
+        }
+        print("Metal readback passed on", view.renderer.device.name)
+    }
+
+    func report() {
+        func stats(_ values: [Double]) -> String {
+            guard !values.isEmpty else { return "unavailable" }
+            let samples = values.sorted()
+            return String(
+                format: "n=%d median %.2f ms p95 %.2f ms", samples.count,
+                samples[samples.count / 2], samples[Int(Double(samples.count) * 0.95)])
+        }
+        print("keyDown to GPU completion", stats(completed))
+        print("keyDown to drawable presentation", stats(presented))
+        precondition(completed.sorted()[15] < 500, "input delayed by output FPS cap")
+    }
+}

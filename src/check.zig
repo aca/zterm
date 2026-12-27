@@ -1,0 +1,227 @@
+//! Deterministic CPU-only checks. Link the same renderer as the application.
+const c = @import("c");
+const std = @import("std");
+const common = @import("common.zig");
+const Renderer = @import("Renderer.zig");
+const check = common.check;
+
+var r: Renderer = .{};
+var session: @import("Session.zig") = .{};
+var pixels: []u32 = &.{};
+var stride: usize = 0;
+
+fn expect(ok: bool) void {
+    if (!ok) @panic("renderer check failed");
+}
+
+fn size(cols: usize, rows: usize) void {
+    r.resize(cols, rows);
+    session.resize(&r);
+    stride = cols * r.font.cw + 5;
+    common.allocator.free(pixels);
+    pixels = common.alloc(u32, stride * (rows * r.font.ch + 7));
+}
+
+fn write(data: []const u8) void {
+    c.ghostty_terminal_vt_write(session.vt, data.ptr, data.len);
+}
+
+fn frame(data: []const u8) void {
+    write(data);
+    r.render(session.vt, pixels, stride);
+}
+
+fn area() usize {
+    var updated: usize = 0;
+    for (r.damage[0..r.count]) |b| updated += b.w * b.h;
+    return updated;
+}
+
+fn testDamage() void {
+    size(80, 24);
+    const w = r.font.cw;
+    const h = r.font.ch;
+    frame("\x1b[?25l\x1b[2J\x1b[H");
+    expect(r.count == 1 and area() == pixels.len and pixels[pixels.len - 1] == r.background);
+    frame("");
+    expect(r.count == 0);
+    const bg = "\x1b[3;6H\x1b[48;2;12;34;56m \x1b[0m";
+    frame(bg);
+    expect(area() == w * h and r.damage[0].x == 5 * w and r.damage[0].y == 2 * h);
+    expect(pixels[h * 2 * stride + 5 * w] == 0x0c2238);
+    frame(bg);
+    expect(r.count == 0);
+    frame("\x1b[4;1H\x1b[1;4;38;2;111;22;33mA\x1b[0m한글");
+    const row = r.previous[3 * r.cols ..];
+    expect(row[0].fg == 0x6f1621 and row[0].flags & c.GHOSTTY_STYLE_FLAG_BOLD != 0);
+    expect(pixels[(4 * h - 2) * stride] == 0x6f1621);
+    expect(row[1].cp == '한' and row[1].width == 2 and row[3].cp == '글');
+    frame("\x1b[4;2Hab");
+    expect(row[1].width == 1 and row[2].cp == 'b');
+    frame("\x1b[5;1He\u{301}");
+    expect(r.count == 1);
+    frame("\x1b[5;1He");
+    expect(r.count == 1);
+    frame("\x1b[H\x1b[?25h");
+    expect(r.previous[0].cursor != 0);
+    frame("\x1b[10;10H");
+    expect(r.previous[0].cursor == 0 and r.previous[9 * r.cols + 9].cursor != 0);
+    frame("\x1b[?25l");
+    expect(r.previous[9 * r.cols + 9].cursor == 0);
+    frame("\x1b[?1049h\x1b[Halt");
+    expect(r.previous[0].cp == 'a');
+    frame("\x1b[?1049l");
+    expect(row[0].cp == 'A');
+    frame("\x1b[H─┼─");
+    for (0..3 * w) |x| expect(pixels[h / 2 * stride + x] == r.previous[0].fg);
+    for (0..h) |y| expect(pixels[y * stride + w + w / 2] == r.previous[1].fg);
+    size(1, 1);
+    frame("a\r\n한");
+    size(100, 37);
+    frame("\x1b[2J\x1b[H\x1b[48;2;5;6;7m\x1b[K");
+    expect(pixels[99 * w] == 0x050607);
+    size(120, 40);
+    frame("\x1b[0m\x1b[2J\x1b[H\x1b[?25l");
+    frame("\x1b[1;2Hx\x1b[1;119Hx\x1b[2;2Hx\x1b[2;119Hx");
+    expect(r.count == 2 and area() == 4 * w * h);
+    expect(r.damage[0].x == w and r.damage[1].x == 118 * w);
+    expect(r.damage[0].h == 2 * h and r.damage[1].h == 2 * h);
+    frame("\x1b[1;2H\x1b[4;58;2;0;0;0mx\x1b[0m\x1b[1;119H한");
+    expect(r.count == 2 and area() == 3 * w * h);
+    expect(r.previous[1].line == 0 and r.previous[118].width == 2);
+    const replace = "\x1b[1;2Hx\x1b[1;119Hxx";
+    frame(replace);
+    expect(r.previous[1].flags == 0 and r.previous[118].width == 1 and r.previous[119].cp == 'x');
+    frame(replace);
+    expect(r.count == 0);
+    _ = c.puts("render and sparse updates passed");
+}
+
+fn testTiles() void {
+    size(20, 2);
+    // Revisiting a glyph with different colors/styles must not modify its
+    // original pixels. The underline is applied after the cached tile.
+    const first = "\x1b[H\x1b[1;32mA한\x1b[0m";
+    frame("\x1bc\x1b[?25l" ++ first);
+    const original = common.alloc(u32, pixels.len);
+    defer common.allocator.free(original);
+    @memcpy(original, pixels);
+    frame("\x1b[H\x1b[3;4;31;44mA한\x1b[0m");
+    expect(!std.mem.eql(u32, original, pixels));
+    frame(first);
+    expect(std.mem.eql(u32, original, pixels));
+    if (@hasDecl(c, "ZTERM_WAYLAND")) {
+        frame("\x1b[1;2H");
+        r.setPreedit(&.{'글'});
+        frame("");
+        const start = (r.font.ch - 2) * stride + r.font.cw;
+        const line = pixels[start..][0 .. r.font.cw * 2];
+        for (line) |pixel| expect(pixel == 0xdee2e8);
+        expect(area() == 2 * r.font.cw * r.font.ch);
+        r.setPreedit(&.{});
+        frame("");
+        expect(std.mem.eql(u32, original, pixels));
+        _ = c.puts("Wayland Hangul preedit and cancellation passed");
+    }
+    _ = c.puts("colored and styled glyph cache passed");
+}
+
+fn noHistory() void {
+    var lines: usize = undefined;
+    check(c.ghostty_terminal_get(session.vt, c.GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &lines));
+    expect(lines == 0);
+}
+
+fn testScrollback() void {
+    size(80, 24);
+    frame("\x1bc");
+    for (0..10000) |_| write("hello\r\n");
+    noHistory();
+    size(80, 12);
+    frame("\x1b[?1049h\x1b[?1049l");
+    noHistory();
+    _ = c.puts("scrollback disabled after 10000 lines and resize");
+}
+
+fn testPriority() void {
+    const now = @import("Session.zig").now();
+    session.presented(now, 1);
+    session.output("background");
+    expect(session.deadline() == now + 1000000);
+    session.input("a");
+    expect(!session.urgent);
+    session.output("a");
+    expect(session.urgent and session.deadline() == 0);
+    session.output("\x1b[?2026h");
+    expect(session.deadline() > now);
+    session.output("\x1b[?2026l");
+    expect(session.deadline() == 0);
+    session.presented(now, 60);
+    session.output("next");
+    expect(!session.urgent and session.deadline() > now);
+    _ = c.puts("input priority and synchronized rendering passed");
+}
+
+fn elapsed(start: c.clock_t, rounds: usize) f64 {
+    return @as(f64, @floatFromInt(c.clock() - start)) * 1e6 / @as(f64, @floatFromInt(c.CLOCKS_PER_SEC)) / @as(f64, @floatFromInt(rounds));
+}
+
+fn bench() void {
+    const reset = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
+    size(120, 40);
+    frame(reset);
+    var total: usize = 0;
+    var start = c.clock();
+    for (0..2000) |i| {
+        frame(if (i % 2 == 1) "\x1b[12;9Hx" else "\x1b[12;9Hy");
+        total += area();
+    }
+    _ = c.printf("single-cell update: %.2f us/frame, %zu pixels/frame\n", elapsed(start, 2000), total / 2000);
+    expect(total == 2000 * r.font.cw * r.font.ch);
+    var batch: [40 * 122]u8 = undefined;
+    for (0..40) |j| @memcpy(batch[j * 122 + 120 ..][0..2], "\r\n");
+    start = c.clock();
+    for (0..400) |i| {
+        for (0..40) |j| @memset(batch[j * 122 ..][0..120], @intCast('a' + (j + i) % 26));
+        frame(&batch);
+    }
+    _ = c.printf("40 lines/frame: %.2f us/frame (CPU, no display transfer)\n", elapsed(start, 400));
+    size(120, 40);
+    frame(reset);
+    total = 0;
+    start = c.clock();
+    for (0..4000) |i| {
+        frame(if (i % 2 == 1) "\x1b[40;2Hy\x1b[40;119H9" else "\x1b[40;2Hx\x1b[40;119H0");
+        total += area();
+    }
+    _ = c.printf("status line: %.2f us/frame, %zu pixels/frame\n", elapsed(start, 4000), total / 4000);
+    var rows: [64][180]u8 = undefined;
+    for (&rows, 0..) |*buf, y| {
+        const n: usize = @intCast(c.snprintf(buf, buf.len, "\x1b[3%dm[%02d:37:50] \x1b[0m", @as(c_int, @intCast(y % 7 + 1)), @as(c_int, @intCast(y))));
+        for (0..92) |x| buf[n + x] = @intCast(32 + (x * 47 + y * 11) % 95);
+        @memcpy(buf[n + 92 ..][0..3], "\r\n\x00");
+    }
+    start = c.clock();
+    for (0..500) |i| frame(std.mem.sliceTo(&rows[i % 64], 0));
+    _ = c.printf("scrolling log: %.2f us/frame\n", elapsed(start, 500));
+    const styled = "\x1b[1;32mBUILD 한글\x1b[0;31mBUILD 한글\x1b[0m";
+    const line = styled ++ styled ++ styled ++ styled ++ styled ++ "\r\n";
+    start = c.clock();
+    for (0..500) |i| frame(if (i % 2 == 0) line else "  " ++ line);
+    _ = c.printf("colored ASCII + Hangul: %.2f us/frame\n", elapsed(start, 500));
+}
+
+export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
+    r.init("DejaVu Sans Mono", 18);
+    defer r.deinit();
+    defer common.allocator.free(pixels);
+    r.resize(80, 24);
+    session.init(&r);
+    defer session.deinit();
+    testDamage();
+    testTiles();
+    testScrollback();
+    testPriority();
+    if (argc == 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--bench")) bench();
+    return 0;
+}
