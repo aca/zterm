@@ -157,6 +157,12 @@ fn testPriority() void {
     expect(session.deadline() > now);
     session.output("\x1b[?2026l");
     expect(session.deadline() == 0);
+    // Another pane can update before the echo.
+    for (0..2) |_| {
+        session.presented(now, 60);
+        session.output("other");
+        expect(session.urgent and session.deadline() == 0);
+    }
     session.presented(now, 60);
     session.output("next");
     expect(!session.urgent and session.deadline() > now);

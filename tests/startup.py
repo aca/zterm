@@ -3,7 +3,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+
+# Report horizontal scrolling (21) so tmux uses margins for side-by-side panes.
+ATTRIBUTES = """
+import os, sys, tty
+tty.setraw(0)
+os.write(1, b"\\033[c")
+data = b""
+while not data.endswith(b"c"):
+    data += os.read(0, 64)
+open(sys.argv[1], "wb").write(data)
+"""
 
 
 def check_startup(app):
@@ -32,3 +45,6 @@ def check_startup(app):
         del env["SHELL"]
         check("sh:")
         print("default shell, explicit tmux and sh fallback passed")
+        subprocess.run([app, "--", sys.executable, "-c", ATTRIBUTES, str(log)], timeout=8, check=True)
+        assert log.read_bytes() == b"\033[?62;21;22c", log.read_bytes()
+        print("device attributes passed")

@@ -73,9 +73,11 @@ The default colors are designed for OLED screens. The background and ANSI black 
 
 ## Power and performance
 
-Key input is written to the PTY immediately, and the first output to arrive within 50 ms after that bypasses the FPS limit for regular output. The PTY offers no way to tell a response to input apart from other output that happens at the same time. When a program requests synchronized output, screen updates are held for up to 150 ms.
+Key input is written to the PTY immediately, and up to three screen updates within 50 ms after that bypass the FPS limit for regular output. This leaves room for another tmux pane that updates before the reply arrives. The PTY offers no way to tell a response to input apart from other output that happens at the same time. When a program requests synchronized output, screen updates are held for up to 150 ms.
 
 When nothing changes, ZTerm waits for events with no cursor blinking or periodic redraws. When the system reports that the window is hidden or fully covered, ZTerm keeps processing PTY output but pauses drawing. The libghostty-vt scrollback limit is fixed at 0 bytes. If you need earlier output, let tmux or another program manage the history. Kitty image storage is also disabled.
+
+ZTerm tells programs that it supports left and right margins, so tmux can scroll side-by-side panes without resending every line.
 
 On all three platforms, continuous output is processed with a time budget of 0.5 ms per pass. The time is checked after each chunk of data is processed, so a single batch can exceed this value. The read loop exits immediately on the first output after a key press or when there is a response to send to the program. On macOS, if the PTY is momentarily empty after a pass has read at least 1 KiB, ZTerm waits up to 50 µs for more data to arrive.
 

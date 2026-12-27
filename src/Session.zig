@@ -16,22 +16,24 @@ dirty: bool = true,
 hold_until: i64 = 0,
 next_frame: i64 = 0,
 interactive_until: i64 = 0,
+replies: u8 = 0,
 urgent: bool = false,
 
-// An echo is indistinguishable from other PTY output. Give the first
-// post-input batch priority, but never bypass synchronized output.
+// An echo is indistinguishable from other PTY output, such as another tmux
+// pane that updates first. Give the first few frames after input priority,
+// but never bypass synchronized output.
 pub fn input(s: *Session, data: []const u8) void {
     if (data.len == 0) return;
     s.enqueue(data);
     s.interactive_until = now() + 50000;
+    s.replies = 3;
 }
 
 pub fn output(s: *Session, data: []const u8) void {
     c.ghostty_terminal_vt_write(s.vt, data.ptr, data.len);
     s.dirty = true;
-    if (s.interactive_until != 0) {
-        if (now() <= s.interactive_until) s.urgent = true;
-        s.interactive_until = 0;
+    if (s.replies != 0) {
+        if (now() <= s.interactive_until) s.urgent = true else s.replies = 0;
     }
 }
 
@@ -40,6 +42,7 @@ pub fn deadline(s: *const Session) i64 {
 }
 
 pub fn presented(s: *Session, timestamp: i64, fps: u32) void {
+    if (s.urgent) s.replies -|= 1;
     s.urgent = false;
     s.dirty = false;
     s.next_frame = timestamp + 1000000 / fps;
@@ -91,6 +94,18 @@ fn reportSize(_: c.GhosttyTerminal, ctx: ?*anyopaque, out: [*c]c.GhosttySizeRepo
     return true;
 }
 
+// The library defaults plus 21, horizontal scrolling. tmux then scrolls
+// side-by-side panes with DECSLRM instead of resending every line.
+fn deviceAttributes(_: c.GhosttyTerminal, _: ?*anyopaque, out: [*c]c.GhosttyDeviceAttributes) callconv(.c) bool {
+    out.* = std.mem.zeroes(c.GhosttyDeviceAttributes);
+    out.*.primary.conformance_level = 62;
+    out.*.primary.features[0] = 21;
+    out.*.primary.features[1] = 22;
+    out.*.primary.num_features = 2;
+    out.*.secondary.device_type = 1;
+    return true;
+}
+
 fn hold(_: c.GhosttyTerminal, ctx: ?*anyopaque, held: bool) callconv(.c) void {
     // Recover if an application forgets to end synchronized output.
     fromContext(ctx).hold_until = if (held) now() + 150000 else 0;
@@ -104,6 +119,7 @@ pub fn init(s: *Session, r: *const Renderer) void {
     if (images != c.GHOSTTY_UNSUPPORTED) check(images);
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_WRITE_PTY, @ptrCast(&reply)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SIZE, @ptrCast(&reportSize)));
+    check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, @ptrCast(&deviceAttributes)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_RENDER_HOLD, @ptrCast(&hold)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_TERMINFO_NAME, &c.GhosttyString{ .ptr = term, .len = term.len }));
     Theme.apply(s.vt);
