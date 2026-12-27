@@ -62,10 +62,15 @@ def exercise(directory):
         with process("wl-copy", "--foreground", "--type", "text/plain;charset=utf-8", "한글 paste") as clip:
             time.sleep(0.15)
             assert clip.poll() is None
+            before = log.read_bytes()
             run("wtype", "-s", "150", "-M", "ctrl", "-M", "shift", "-k", "v",
-                "-m", "shift", "-m", "ctrl", "-s", "100")
-            data = log.read_bytes()
-            assert b"\033[200~" + "한글 paste".encode() + b"\033[201~" in data, data
+                "-m", "shift", "-m", "ctrl")
+            paste = "\033[200~한글 paste\033[201~".encode()
+            wait_for(lambda: log.read_bytes() == before + paste, "Ctrl+Shift+V failed")
+            run("wtype", "-s", "100", "-M", "logo", "-k", "v", "-m", "logo")
+            wait_for(lambda: log.read_bytes() == before + paste * 2, "Super+V failed")
+            run("wtype", "-s", "100", "-M", "ctrl", "-k", "v", "-m", "ctrl", "v")
+            wait_for(lambda: log.read_bytes() == before + paste * 2 + b"\x16v", "Ctrl+V or v failed")
         assert app.poll() is None
         print(f"Wayland keyboard, Hangul, PTY, clipboard and resize passed ({cols}×{rows})")
 

@@ -9,7 +9,7 @@ const Input = @This();
 session: *Session,
 view: *View,
 controls: Controls,
-font_keys: Keys.FontKeys = .{},
+shortcuts: Keys.Shortcuts = .{},
 im: c.XIM = null,
 ic: c.XIC = null,
 clipboard: c.Atom = 0,
@@ -121,17 +121,15 @@ fn keyEvent(in: *Input, ev: c.XKeyEvent) void {
     var base = c.XLookupKeysym(&event, 0);
     const state = event.state;
     const mods = modifiers(state);
-    if (in.font_keys.handle(base, mods, pressed, &in.view.px)) return;
+    if (in.shortcuts.fontSize(base, mods, pressed, &in.view.px)) return;
+    if (in.shortcuts.paste(base, mods, pressed)) {
+        if (pressed) in.requestPaste(in.clipboard, event.time);
+        return;
+    }
     const shortcut = c.ControlMask | c.ShiftMask;
-    if (state & shortcut == shortcut) {
-        if (base == c.XK_v) {
-            if (pressed) in.requestPaste(in.clipboard, event.time);
-            return;
-        }
-        if (base == c.XK_c) {
-            if (pressed) in.copySelection(event.time);
-            return;
-        }
+    if (state & shortcut == shortcut and base == c.XK_c) {
+        if (pressed) in.copySelection(event.time);
+        return;
     }
     if (base == c.XK_Insert and state & c.ShiftMask != 0) {
         if (pressed) in.requestPaste(c.XA_PRIMARY, event.time);
@@ -190,7 +188,7 @@ pub fn handle(in: *Input, ev: *const c.XEvent) void {
         c.ButtonPress, c.ButtonRelease, c.MotionNotify => in.pointer(ev),
         c.FocusIn, c.FocusOut => {
             const focused = ev.type == c.FocusIn;
-            if (!focused) in.font_keys = .{};
+            if (!focused) in.shortcuts = .{};
             if (in.ic != null) {
                 if (focused) c.XSetICFocus(in.ic) else c.XUnsetICFocus(in.ic);
             }

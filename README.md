@@ -17,7 +17,7 @@ ssh root zterm
 If `WAYLAND_DISPLAY` is not set, the default socket `wayland-0` is used. If you use a different socket, specify its actual name, as in `ssh root 'WAYLAND_DISPLAY=wayland-1 zterm'`.
 
 - Dragging over text copies it to the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.
-- `Ctrl+Shift+V` or `Shift+Insert` pastes up to 1 MiB of UTF-8 text, following the program's bracketed paste setting.
+- `Win+V` (Super+V), `Ctrl+Shift+V`, or `Shift+Insert` pastes up to 1 MiB of UTF-8 text, following the program's bracketed paste setting.
 - Korean input requires an input method and compositor support for `text-input-v3`. Text being composed is only shown on screen, underlined; only committed text is sent to the PTY.
 
 ## Running on macOS
@@ -65,7 +65,7 @@ dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 - In tmux with the default key bindings, press `Ctrl+b` then `[` to view history, and `q` to leave it. `Ctrl+b` then `d` detaches and returns you to the shell. If you passed tmux as an argument to ZTerm, detaching closes the window.
 - Clicks, drags, and wheel events are passed to programs that enable mouse reporting. To use this in tmux, run `tmux set -g mouse on`.
 - On Termux:X11, dragging over text copies it to the X11 primary selection and the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.
-- On Termux:X11, `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
+- On Termux:X11, `Win+V` (Super+V) or `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
 - It starts with `TERM=xterm-256color` and `COLORTERM=truecolor`. Korean text uses the Fontconfig fallback font. If your system has no Korean font, install one in `~/.local/share/fonts/` and run ZTerm again. Support for complex text shaping and color emoji is limited.
 
 ## Colors

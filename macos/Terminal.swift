@@ -4,13 +4,14 @@ import QuartzCore
 final class Terminal: NSView, NSWindowDelegate {
     let surface = CAMetalLayer()
     let renderer: MetalRenderer
+    let pasteboard: NSPasteboard
     let worker = DispatchQueue(label: "zterm.metal", qos: .userInteractive)
     var metrics: Metrics
     var cursor = NSPoint.zero
     var marked = ""
     var wheelRemainder: CGFloat = 0
     var composingKey: NSEvent?
-    var fontKeys = Set<UInt16>()
+    var shortcutKeys = Set<UInt16>()
     private var size = CGSize.zero
     private var master: Int32 = -1
     private var reader: DispatchSourceRead?
@@ -30,9 +31,10 @@ final class Terminal: NSView, NSWindowDelegate {
         private let offscreen = false
     #endif
 
-    init(frame: NSRect, metrics: Metrics, renderer: MetalRenderer) {
+    init(frame: NSRect, metrics: Metrics, renderer: MetalRenderer, pasteboard: NSPasteboard = .general) {
         self.metrics = metrics
         self.renderer = renderer
+        self.pasteboard = pasteboard
         super.init(frame: frame)
         surface.device = renderer.device
         surface.pixelFormat = .bgra8Unorm
@@ -236,7 +238,7 @@ final class Terminal: NSView, NSWindowDelegate {
         }
     }
     func windowDidResignKey(_ notification: Notification) {
-        fontKeys.removeAll()
+        shortcutKeys.removeAll()
         if master >= 0 {
             zterm_focus(false)
             pump()

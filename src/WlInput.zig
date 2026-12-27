@@ -15,7 +15,7 @@ const disabled = std.math.maxInt(i64);
 
 view: *View = undefined,
 controls: Controls = undefined,
-font_keys: Keys.FontKeys = .{},
+shortcuts: Keys.Shortcuts = .{},
 clip: @import("WlClipboard.zig") = .{},
 text: @import("WlText.zig") = .{},
 keyboard: Keyboard = null,
@@ -109,7 +109,7 @@ fn enter(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface, _: [*c]c.str
 }
 fn leave(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {
     const in = from(data);
-    in.font_keys = .{};
+    in.shortcuts = .{};
     in.next = disabled;
     in.mods = 0;
     if (in.compose) |compose| c.xkb_compose_state_reset(compose);
@@ -164,10 +164,11 @@ fn send(in: *Input, code: u32, action: c.GhosttyKeyAction, serial: u32) void {
     const count = c.xkb_keymap_key_get_syms_by_level(c.xkb_state_get_keymap(state), code, c.xkb_state_key_get_layout(state, code), 0, &syms);
     var base = if (count > 0) syms[0] else sym;
     if (sym >= c.XKB_KEY_KP_0 and sym <= c.XKB_KEY_KP_9) base = sym;
-    if (in.font_keys.handle(base, in.mods, action != c.GHOSTTY_KEY_ACTION_RELEASE, &in.view.px)) return;
+    const pressed = action != c.GHOSTTY_KEY_ACTION_RELEASE;
+    if (in.shortcuts.fontSize(base, in.mods, pressed, &in.view.px)) return;
     const shortcut = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT;
     const copy = in.mods & shortcut == shortcut and base == c.XKB_KEY_c;
-    const paste = (in.mods & shortcut == shortcut and base == c.XKB_KEY_v) or
+    const paste = in.shortcuts.paste(base, in.mods, pressed) or
         (in.mods & c.GHOSTTY_MODS_SHIFT != 0 and base == c.XKB_KEY_Insert);
     if (copy or paste) {
         if (action == c.GHOSTTY_KEY_ACTION_PRESS) {

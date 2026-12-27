@@ -125,13 +125,21 @@ def exercise(directory, shm):
             "mousedown", "1", "mousemove", "--window", win, str(4 * cw + 1), "1",
             "mouseup", "1", "keyup", "Shift_L")
         assert run("xclip", "-selection", "clipboard", "-out") == b"hello"
-        run("xdotool", "key", "ctrl+shift+v")
+        # Keep PRIMARY distinct so both shortcuts must read CLIPBOARD.
+        sp.run(["xclip", "-selection", "clipboard", "-in", "-loops", "2"],
+               input=b"paste", check=True, timeout=5)
+        expected = log.read_bytes()
+        for shortcut in ("ctrl+shift+v", "super+v"):
+            run("xdotool", "key", shortcut)
+            expected += b"\033[200~paste\033[201~"
+            wait_for(lambda: log.read_bytes() == expected, f"{shortcut} failed")
+        run("xdotool", "key", "ctrl+v", "v")
+        wait_for(lambda: log.read_bytes() == expected + b"\x16v", "Ctrl+V or v failed")
         run("xdotool", "type", "--delay", "25", "한글")
         time.sleep(0.15)
         data = log.read_bytes()
         assert b"\x02a\033OA\r\x7f\033x\x00" in data, data
         assert b"\033[<0;1;1M\033[<0;1;1m" in data and b"\033[<64;1;1M" in data, data
-        assert b"\033[200~hello\033[201~" in data, data
         assert "한글".encode() in data, data
         assert app.poll() is None
         print(f"X11/PTY checks passed (ZTERM_SHM={shm}, resized grid {cols}×{rows})")

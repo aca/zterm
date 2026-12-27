@@ -6,12 +6,26 @@ fn symFor(comptime name: []const u8) u32 {
     return @field(c, (if (@hasDecl(c, "ZTERM_WAYLAND")) "XKB_KEY_" else "XK_") ++ name);
 }
 
-// Consume the matching release even when Ctrl is released first.
-pub const FontKeys = struct {
+// Consume the matching release even when the modifier is released first.
+pub const Shortcuts = struct {
     minus: bool = false,
     equal: bool = false,
+    v: bool = false,
 
-    pub fn handle(keys: *FontKeys, sym: c_ulong, mods: c.GhosttyMods, pressed: bool, px: *u32) bool {
+    const mask = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT | c.GHOSTTY_MODS_ALT | c.GHOSTTY_MODS_SUPER;
+
+    pub fn paste(keys: *Shortcuts, sym: c_ulong, mods: c.GhosttyMods, pressed: bool) bool {
+        if (sym != symFor("v")) return false;
+        if (!pressed) {
+            defer keys.v = false;
+            return keys.v;
+        }
+        const ctrl_shift = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT;
+        keys.v = mods & mask == c.GHOSTTY_MODS_SUPER or mods & ctrl_shift == ctrl_shift;
+        return keys.v;
+    }
+
+    pub fn fontSize(keys: *Shortcuts, sym: c_ulong, mods: c.GhosttyMods, pressed: bool, px: *u32) bool {
         const held = switch (sym) {
             symFor("minus") => &keys.minus,
             symFor("equal") => &keys.equal,
@@ -21,7 +35,6 @@ pub const FontKeys = struct {
             defer held.* = false;
             return held.*;
         }
-        const mask = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT | c.GHOSTTY_MODS_ALT | c.GHOSTTY_MODS_SUPER;
         held.* = mods & mask == c.GHOSTTY_MODS_CTRL;
         if (!held.*) return false;
         px.* = if (sym == symFor("minus"))

@@ -32,11 +32,29 @@ extension Terminal: NSTextInputClient {
         pump()
     }
 
+    private func pasteShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+            event.modifierFlags.intersection([.control, .shift, .option, .command]) == .command
+        else { return false }
+        // A Korean input source can report the jamo on the V key.
+        let key = event.charactersIgnoringModifiers
+        guard key == "v" || key == "V" || (event.keyCode == 9 && (key == "ㅍ" || key == "ᄑ"))
+        else { return false }
+        shortcutKeys.insert(event.keyCode)
+        if !event.isARepeat { paste(nil) }
+        return true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        pasteShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if pasteShortcut(event) { return }
         if event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control,
             let key = event.charactersIgnoringModifiers, key == "-" || key == "="
         {
-            fontKeys.insert(event.keyCode)
+            shortcutKeys.insert(event.keyCode)
             changeFontSize(by: key == "-" ? -1 : 1)
             return
         }
@@ -50,7 +68,7 @@ extension Terminal: NSTextInputClient {
     }
 
     override func keyUp(with event: NSEvent) {
-        if fontKeys.remove(event.keyCode) != nil { return }
+        if shortcutKeys.remove(event.keyCode) != nil { return }
         if marked.isEmpty { send(event, release: true) }
     }
 
@@ -103,12 +121,12 @@ extension Terminal: NSTextInputClient {
         var length = 0
         guard let data = zterm_copy(&length) else { return }
         let text = String(decoding: UnsafeBufferPointer(start: data, count: length), as: UTF8.self)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
     @objc func paste(_ sender: Any?) {
-        guard let text = NSPasteboard.general.string(forType: .string), text.utf8.count <= 1 << 20 else {
+        guard let text = pasteboard.string(forType: .string), text.utf8.count <= 1 << 20 else {
             return
         }
         var bytes = Array(text.utf8)

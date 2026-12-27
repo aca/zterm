@@ -28,7 +28,13 @@ final class MacTests: NSObject, NSApplicationDelegate {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: chars, charactersIgnoringModifiers: chars,
             isARepeat: false, keyCode: code)!
-        if release { view.keyUp(with: event) } else { view.keyDown(with: event) }
+        if release {
+            view.keyUp(with: event)
+        } else if mods.contains(.command) {
+            precondition(window.performKeyEquivalent(with: event))
+        } else {
+            view.keyDown(with: event)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -36,7 +42,8 @@ final class MacTests: NSObject, NSApplicationDelegate {
         let rect = NSRect(x: 0, y: 0, width: 720, height: 380)
         let renderer = try! MetalRenderer()
         let metrics = Metrics(scale: NSScreen.main?.backingScaleFactor ?? 1)
-        view = Terminal(frame: rect, metrics: metrics, renderer: renderer)
+        let clipboard = NSPasteboard.withUniqueName()
+        view = Terminal(frame: rect, metrics: metrics, renderer: renderer, pasteboard: clipboard)
         window = TerminalWindow(terminal: view)
         window.setFrameTopLeftPoint(NSPoint(x: 10, y: 540))
         window.makeFirstResponder(view)
@@ -90,7 +97,10 @@ final class MacTests: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        view.onExit = { [self] in exit(finished ? 0 : 1) }
+        view.onExit = { [self] in
+            clipboard.releaseGlobally()
+            exit(finished ? 0 : 1)
+        }
         view.start(CommandLine.unsafeArgv.advanced(by: 2))
         if !view.offscreen {
             window.ignoresMouseEvents = true
@@ -180,8 +190,13 @@ final class MacTests: NSObject, NSApplicationDelegate {
         let range = NSRange(location: 0, length: 0)
         view.setMarkedText("한", selectedRange: range, replacementRange: range)
         view.insertText("한글", replacementRange: range)
-        var paste = Array("paste".utf8)
-        zterm_paste(&paste, 5)
+        view.pasteboard.clearContents()
+        precondition(view.pasteboard.setString("한글 paste", forType: .string))
+        for chars in ["v", "ㅍ"] {
+            key(9, chars, .command)
+            key(9, chars, release: true)
+        }
+        key(9, "v", .control)
         zterm_pointer(2, 2, 1, 0, false, true)
         zterm_pointer(2, 2, 1, 0, false, false)
         zterm_pointer(0, 0, 1, 1, false, true)
