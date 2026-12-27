@@ -188,28 +188,30 @@ final class MetalRenderer {
     // Record what this frame changes in the images that don't receive it.
     // Afterwards, painted holds only the rows that tiles cover without gaps.
     private func track(_ frame: Update, rows: Int, back: Frame) {
+        if frame.clear {
+            for other in frames where other !== back {
+                for row in other.stale.indices { other.stale[row] = 0..<frame.width }
+            }
+            return
+        }
         let m = frame.metrics
         painted.removeAll(keepingCapacity: true)
         painted.append(contentsOf: repeatElement(0..<0, count: rows + 1))
-        var covered = 0
-        for (i, tile) in frame.tiles.enumerated() {
-            let row = Int(tile.y) / m.ch
-            let x = Int(tile.x)
-            let end = x + Int(tile.width) * m.cw
-            if painted[row].isEmpty {
-                painted[row] = x..<end
-                covered = 0
-            } else {
-                painted[row] = painted[row].lowerBound..<end
-            }
-            covered += end - x
-            guard i + 1 == frame.tiles.count || frame.tiles[i + 1].y != tile.y else { continue }
-            for other in frames where other !== back { other.stale[row].formUnion(painted[row]) }
-            if covered < painted[row].count { painted[row] = 0..<0 }
-        }
-        guard frame.clear else { return }
-        for other in frames where other !== back {
-            for row in other.stale.indices { other.stale[row] = 0..<frame.width }
+        // Tiles arrive in row order. Accumulate widths locally and update
+        // each image once per row, even when every cell has changed.
+        var i = 0
+        while i < frame.tiles.count {
+            let first = frame.tiles[i]
+            var cells = 0
+            repeat {
+                cells += Int(frame.tiles[i].width)
+                i += 1
+            } while i < frame.tiles.count && frame.tiles[i].y == first.y
+            let last = frame.tiles[i - 1]
+            let row = Int(first.y) / m.ch
+            let span = Int(first.x)..<(Int(last.x) + Int(last.width) * m.cw)
+            for other in frames where other !== back { other.stale[row].formUnion(span) }
+            if cells * m.cw == span.count { painted[row] = span }
         }
     }
 

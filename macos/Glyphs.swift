@@ -61,6 +61,16 @@ final class Glyphs {
     // as long as its atlas so positions cannot survive an atlas rollover.
     private var ascii = [UInt32](repeating: .max, count: 4 * 128)
 
+    // Avoid hashing a String? key for repeated Unicode glyphs. Collisions
+    // fall back to the atlas dictionary without rasterizing the glyph again.
+    private struct Recent {
+        var cp: UInt32 = 0
+        var position: UInt32 = 0
+        var style: UInt8 = 0
+        var width: UInt8 = 0
+    }
+    private var recent = [Recent](repeating: Recent(), count: 512)
+
     init(device: MTLDevice, metrics: Metrics) {
         self.metrics = metrics
         let size = 2048
@@ -90,7 +100,19 @@ final class Glyphs {
             ascii[index] = position
             return position
         }
-        return resolve(tile, marks: marks)
+        return lookupUnicode(tile, marks: marks)
+    }
+
+    private func lookupUnicode(_ tile: ZTermTile, marks: [UInt32]) -> UInt32? {
+        if tile.markCount != 0 { return resolve(tile, marks: marks) }
+        let index = Int(tile.cp) % recent.count
+        let hit = recent[index]
+        if hit.cp == tile.cp && hit.style == tile.style && hit.width == tile.width {
+            return hit.position
+        }
+        guard let position = resolve(tile, marks: marks) else { return nil }
+        recent[index] = Recent(cp: tile.cp, position: position, style: tile.style, width: tile.width)
+        return position
     }
 
     private func resolve(_ tile: ZTermTile, marks: [UInt32]) -> UInt32? {

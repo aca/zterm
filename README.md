@@ -83,7 +83,7 @@ On all three platforms, continuous output is processed with a time budget of 0.5
 
 All three renderers cache unstyled single- and double-width characters. Within each row, cells with the same style can reuse the resolved colors and attributes.
 
-On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. A 512-entry cache speeds up repeated Unicode glyphs without combining marks. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
 
 Up to 3 IOSurface images are used in turn, so new input can be drawn while macOS is still displaying an earlier frame. Each image remembers which columns of each row changed while it was not in use, and only those are copied from the newest image before drawing. An image that macOS is still reading is never modified. The memory for each image depends on the window's actual pixel count.
 
@@ -186,6 +186,8 @@ python3 tests/bench_mac.py --load --tmux > tmux-load.json
 ```
 
 The two apps are run in alternating order. The benchmark sends the space key only to the test window and records when the PTY reads it and when the color change appears in WindowServer. Measuring input requires the Accessibility and Screen Recording permissions. No images are saved. `--tmux` measures only input, on a temporary server. `--pty` measures only output, without either permission.
+
+`--redraw` sends alternating full screens of ASCII and Korean at 100 updates per second with ZTerm capped at 240 FPS. It reports terminal CPU milliseconds per update sent, including any coalescing. Keep the windows visible. This mode requires no screen or keyboard access.
 
 `--load` measures input latency while sending 8 KiB of scrolling output every 4 ms in the upper part of the screen. Adding `--baseline /path/to/ZTerm.app/Contents/MacOS/ZTerm` compares against the specified ZTerm executable instead of Alacritty.
 

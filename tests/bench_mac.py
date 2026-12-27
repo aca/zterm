@@ -109,7 +109,24 @@ def echo_keys(count, markers, rows, load):
     return arrivals
 
 
-def child(root, count, rounds, load):
+def redraw_cpu(cpu, cols, rows, rounds, chars, width):
+    """Measure terminal CPU per update sent, including any coalescing."""
+    screens = [b"\033[?2026h\033[H" + b"\r\n".join(
+        [(ch * ((cols - 1) // width)).encode()] * rows) + b"\033[?2026l" for ch in chars]
+    samples = []
+    for _ in range(rounds):
+        start = time.monotonic()
+        for i in range(60):
+            time.sleep(max(0, start + i * .01 - time.monotonic()))
+            if i == 10:
+                before = cpu()
+            send(screens[i % 2])
+        time.sleep(.05)
+        samples.append((cpu() - before) / 50)
+    return samples
+
+
+def child(root, count, rounds, load, redraw):
     tty.setraw(0)
     time.sleep(.45)
     cols, rows = os.get_terminal_size()
@@ -128,11 +145,16 @@ def child(root, count, rounds, load):
         time.sleep(.01)
     else:
         raise RuntimeError("capture did not finish")
-    if load or not rounds:
+    if redraw or load or not rounds:
+        # tmux can answer cursor queries before the outer terminal catches up.
+        results = {"arrivals": arrivals}
+        if redraw:
+            cpu = app_cpu(root)
+            results["ascii_redraw_cpu_ms"] = redraw_cpu(cpu, cols, rows, rounds, "AB", 1)
+            results["ko_redraw_cpu_ms"] = redraw_cpu(cpu, cols, rows, rounds, "한글", 2)
         if (cols, rows) != os.get_terminal_size():
             raise RuntimeError("window resized during benchmark")
-        # tmux can answer cursor queries before the outer terminal catches up.
-        (root / "result").write_text(json.dumps({"arrivals": arrivals}))
+        (root / "result").write_text(json.dumps(results))
         return
     results = {"arrivals": arrivals, "query_ms": []}
     send(f"\033[{rows};1H".encode())
@@ -163,12 +185,13 @@ def child(root, count, rounds, load):
     (root / "result").write_text(json.dumps(results))
 
 
-def run(root, app, cmd, count, rounds, load=False):
+def run(root, app, cmd, count, rounds, load=False, redraw=False):
     root.mkdir()
-    env = dict(os.environ, ZTERM_FONT="Menlo", ZTERM_PX="14", ZTERM_FPS="60")
+    env = dict(os.environ, ZTERM_FONT="Menlo", ZTERM_PX="14", ZTERM_FPS="240" if redraw else "60")
     for key in ["TMUX", "TMUX_PANE", "COLUMNS", "LINES"]:
         env.pop(key, None)
-    client = [sys.executable, str(HERE), "--child", str(root), str(count), str(rounds), str(int(load))]
+    client = [sys.executable, str(HERE), "--child", str(root), str(count), str(rounds),
+              str(int(load)), str(int(redraw))]
     if not rounds:
         client = [shutil.which("tmux"), "-S", str(root / "bench.sock"), "-f", "/dev/null",
                   "-T", "RGB", "new-session", *client]
@@ -239,12 +262,14 @@ def main(root):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pty", action="store_true", help="output only, no screen or keyboard access")
+    mode.add_argument("--redraw", action="store_true", help="measure CPU per full-screen update at 100 Hz")
     mode.add_argument("--tmux", action="store_true", help="input only, via a temporary tmux server")
     parser.add_argument("--quick", action="store_true", help="smoke test with fewer samples")
     parser.add_argument("--load", action="store_true", help="measure key echo during continuous output")
     parser.add_argument("--baseline", type=Path, help="compare to a second ZTerm binary instead of Alacritty")
     args = parser.parse_args()
-    if args.load and args.pty:
+    output_only = args.pty or args.redraw
+    if args.load and output_only:
         parser.error("--load needs the keyboard probe")
     if not ZTERM.is_file():
         parser.error("need dist/ZTerm.app (make mac)")
@@ -261,21 +286,22 @@ def main(root):
         config = root / "alacritty.toml"
         config.write_text(CONFIG)
         apps = {"ZTerm": [ZTERM, "--"], "Alacritty": [alacritty, "--config-file", config, "-e"]}
-    if not args.pty:
+    if not output_only:
         sp.run(["/usr/bin/swiftc", "-parse-as-library", "-O", HERE.with_name("FrameProbe.swift"),
                 "-o", root / "probe"], check=True)
     order = list(apps)
     samples, rounds = (3, 1) if args.quick else (SAMPLES, ROUNDS)
     if not args.quick:
         order += order[::-1]
-    count = 0 if args.pty else WARM + samples
+    count = 0 if output_only else WARM + samples
     if args.tmux:
         rounds = 0
-    data = [run(root / str(i), app, apps[app], count, rounds, args.load)
+    data = [run(root / str(i), app, apps[app], count, rounds, args.load, args.redraw)
             for i, app in enumerate(order)]
     if len({r["grid"] for r in data}) != 1:
         raise RuntimeError("unequal grid sizes")
-    print(json.dumps({"tmux": args.tmux, "load": args.load, "summary": summarize(data), "runs": data}, indent=2))
+    print(json.dumps({"tmux": args.tmux, "load": args.load, "redraw": args.redraw,
+                      "summary": summarize(data), "runs": data}, indent=2))
 
 
 if __name__ == "__main__":

@@ -171,7 +171,23 @@ final class MacTests: NSObject, NSApplicationDelegate {
         precondition(atlas.lookup(tile, marks: marks)! != plain)
         tile.markCount = 0
         precondition(atlas.lookup(tile, marks: [])! == plain)
-        print("Reusable snapshots, ASCII styles and combining marks passed")
+        tile.cp = 0xd55c
+        tile.width = 2
+        let wide = atlas.lookup(tile, marks: [])!
+        precondition(atlas.lookup(tile, marks: []) == wide)
+        tile.style = 1
+        precondition(atlas.lookup(tile, marks: [])! != wide)
+        tile.style = 0
+        tile.width = 1
+        precondition(atlas.lookup(tile, marks: [])! != wide)
+        tile.width = 2
+        tile.cp += 512
+        precondition(atlas.lookup(tile, marks: [])! != wide)
+        tile.cp -= 512
+        precondition(atlas.lookup(tile, marks: []) == wide)
+        tile.markCount = 1
+        precondition(atlas.lookup(tile, marks: marks)! != wide)
+        print("Reusable snapshots, glyph styles, widths, collisions and combining marks passed")
     }
 
     func sendEcho() {
