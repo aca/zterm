@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from integration import ROOT, process, run, tmux_test, wait_for
+from integration import ROOT, font_shortcuts, grid, process, run, tmux_test, wait_for
 from startup import check_startup
 
 APP = "./zterm-wayland"
@@ -45,6 +45,8 @@ def exercise(directory):
         window()
         wait_for(lambda: log.exists() and b"\033[1;6R" in log.read_bytes(), "missing DSR reply")
         wait_for(color_visible, "incorrect wl_shm pixels")
+        original = font_shortcuts(directory, lambda key: run(
+            "wtype", "-s", "100", "-M", "ctrl", "-k", key, "-m", "ctrl"))
         run("wtype", "-s", "100", "-M", "ctrl", "-k", "b", "-m", "ctrl", "a", "-k", "Up",
             "-k", "Return", "-k", "BackSpace", "-M", "alt", "-k", "x", "-m", "alt",
             "-M", "ctrl", "-k", "space", "-m", "ctrl", "한글")
@@ -53,12 +55,9 @@ def exercise(directory):
         assert b"\x02a\033OA\r\x7f\033x\x00" + "한글".encode() in data, data
         run("swaymsg", "output HEADLESS-1 mode 560x330")
         wait_for(lambda: window()["rect"]["width"] == 560, "resize missing")
-        time.sleep(0.1)
-        run("wtype", "-s", "100", "!")
-        wait_for(lambda: (directory / "size").exists(), "PTY resize missing")
-        size = (directory / "size").read_text()
-        cols, rows = map(int, size.split())
-        assert 5 < cols < 70 and 2 < rows < 25, size
+        wait_for(lambda: grid(directory)[0] < original[0], "PTY resize missing")
+        cols, rows = grid(directory)
+        assert 5 < cols < 70 and 2 < rows < 25, (cols, rows)
         wait_for(color_visible, "window failed to redraw after resize")
         with process("wl-copy", "--foreground", "--type", "text/plain;charset=utf-8", "한글 paste") as clip:
             time.sleep(0.15)
@@ -68,7 +67,7 @@ def exercise(directory):
             data = log.read_bytes()
             assert b"\033[200~" + "한글 paste".encode() + b"\033[201~" in data, data
         assert app.poll() is None
-        print(f"Wayland keyboard, Hangul, PTY, clipboard and resize passed ({size})")
+        print(f"Wayland keyboard, Hangul, PTY, clipboard and resize passed ({cols}×{rows})")
 
 
 def main():

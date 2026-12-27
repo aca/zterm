@@ -33,6 +33,13 @@ extension Terminal: NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control,
+            let key = event.charactersIgnoringModifiers, key == "-" || key == "="
+        {
+            fontKeys.insert(event.keyCode)
+            changeFontSize(by: key == "-" ? -1 : 1)
+            return
+        }
         if !marked.isEmpty || event.modifierFlags.intersection([.control, .option, .command]).isEmpty {
             composingKey = event
             defer { composingKey = nil }
@@ -43,6 +50,7 @@ extension Terminal: NSTextInputClient {
     }
 
     override func keyUp(with event: NSEvent) {
+        if fontKeys.remove(event.keyCode) != nil { return }
         if marked.isEmpty { send(event, release: true) }
     }
 

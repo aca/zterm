@@ -10,6 +10,7 @@ final class Terminal: NSView, NSWindowDelegate {
     var marked = ""
     var wheelRemainder: CGFloat = 0
     var composingKey: NSEvent?
+    var fontKeys = Set<UInt16>()
     private var size = CGSize.zero
     private var master: Int32 = -1
     private var reader: DispatchSourceRead?
@@ -54,7 +55,7 @@ final class Terminal: NSView, NSWindowDelegate {
 
     private func geometry() {
         let scale = window?.backingScaleFactor ?? metrics.scale
-        if scale != metrics.scale { metrics = Metrics(scale: scale) }
+        if scale != metrics.scale { metrics = Metrics(scale: scale, pointSize: metrics.pointSize) }
         size = CGSize(
             width: max(1, (bounds.width * scale).rounded()),
             height: max(1, (bounds.height * scale).rounded()))
@@ -161,7 +162,7 @@ final class Terminal: NSView, NSWindowDelegate {
         if frame.count == 0 && !frame.clear { return }
         let width = Int(size.width)
         let height = Int(size.height)
-        if snapshot?.width != width || snapshot?.height != height || snapshot?.metrics.scale != metrics.scale {
+        if snapshot?.width != width || snapshot?.height != height || snapshot?.metrics !== metrics {
             snapshot = Update(width: width, height: height, metrics: metrics)
         }
         let update = snapshot!
@@ -211,6 +212,17 @@ final class Terminal: NSView, NSWindowDelegate {
         let oldScale = metrics.scale
         geometry()
         if oldSize == size && oldScale == metrics.scale { return }
+        resizeGrid()
+    }
+
+    func changeFontSize(by step: Int) {
+        let points = metrics.pointSize + step
+        guard master >= 0, Metrics.pointSizes.contains(points) else { return }
+        metrics = Metrics(scale: metrics.scale, pointSize: points)
+        resizeGrid()
+    }
+
+    private func resizeGrid() {
         zterm_resize(Int32(size.width), Int32(size.height), Int32(metrics.cw), Int32(metrics.ch))
         schedule()
     }
@@ -224,6 +236,7 @@ final class Terminal: NSView, NSWindowDelegate {
         }
     }
     func windowDidResignKey(_ notification: Notification) {
+        fontKeys.removeAll()
         if master >= 0 {
             zterm_focus(false)
             pump()

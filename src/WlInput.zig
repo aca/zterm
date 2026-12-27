@@ -5,6 +5,7 @@ const common = @import("common.zig");
 const View = @import("WlView.zig");
 const Session = @import("Session.zig");
 const Controls = @import("Controls.zig");
+const Keys = @import("Keys.zig");
 const Input = @This();
 const Data = ?*anyopaque;
 const Keyboard = ?*c.struct_wl_keyboard;
@@ -14,6 +15,7 @@ const disabled = std.math.maxInt(i64);
 
 view: *View = undefined,
 controls: Controls = undefined,
+font_keys: Keys.FontKeys = .{},
 clip: @import("WlClipboard.zig") = .{},
 text: @import("WlText.zig") = .{},
 keyboard: Keyboard = null,
@@ -107,6 +109,7 @@ fn enter(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface, _: [*c]c.str
 }
 fn leave(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {
     const in = from(data);
+    in.font_keys = .{};
     in.next = disabled;
     in.mods = 0;
     if (in.compose) |compose| c.xkb_compose_state_reset(compose);
@@ -161,6 +164,7 @@ fn send(in: *Input, code: u32, action: c.GhosttyKeyAction, serial: u32) void {
     const count = c.xkb_keymap_key_get_syms_by_level(c.xkb_state_get_keymap(state), code, c.xkb_state_key_get_layout(state, code), 0, &syms);
     var base = if (count > 0) syms[0] else sym;
     if (sym >= c.XKB_KEY_KP_0 and sym <= c.XKB_KEY_KP_9) base = sym;
+    if (in.font_keys.handle(base, in.mods, action != c.GHOSTTY_KEY_ACTION_RELEASE, &in.view.px)) return;
     const shortcut = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT;
     const copy = in.mods & shortcut == shortcut and base == c.XKB_KEY_c;
     const paste = (in.mods & shortcut == shortcut and base == c.XKB_KEY_v) or
@@ -192,7 +196,7 @@ fn send(in: *Input, code: u32, action: c.GhosttyKeyAction, serial: u32) void {
         }
     }
     if (len <= 0 or len >= buf.len or buf[0] < 32 or buf[0] == 127) len = 0;
-    in.controls.sendKey(@import("Keys.zig").keyFor(base), action, in.mods, c.xkb_keysym_to_utf32(base), buf[0..@intCast(len)]);
+    in.controls.sendKey(Keys.keyFor(base), action, in.mods, c.xkb_keysym_to_utf32(base), buf[0..@intCast(len)]);
 }
 
 fn pointerEnter(data: Data, ptr: Pointer, serial: u32, _: ?*c.struct_wl_surface, x: i32, y: i32) callconv(.c) void {

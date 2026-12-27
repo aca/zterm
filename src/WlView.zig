@@ -173,23 +173,24 @@ pub fn close(v: *View) void {
 
 pub fn resize(v: *View, r: *Renderer) bool {
     const scale = v.requested_scale;
-    const changed = v.scale != scale;
-    if (changed) {
+    const scale_changed = v.scale != scale;
+    if (scale_changed) {
         v.scale = scale;
         c.wl_surface_set_buffer_scale(v.surface, @intCast(scale));
-        r.font.deinit();
-        r.font = .{};
-        const font = common.env("ZTERM_FONT") orelse "DejaVu Sans Mono";
-        r.font.init(font.ptr, v.px * @as(u32, @intCast(scale)));
     }
-    const w = @max(v.requested_w, (r.font.cw + scale - 1) / scale) * scale;
-    const h = @max(v.requested_h, (r.font.ch + scale - 1) / scale) * scale;
-    if (!changed and v.width == w and v.height == h) return false;
-    if (w > 65535 or h > 65535 or w * h > 0x1fffffff) fatal("Wayland surface too large");
-    for (&v.buffers) |*b| b.deinit();
+    const metrics_changed = r.font.setSize(v.px * @as(u32, @intCast(scale))) or scale_changed;
+    const min_w = (r.font.cw + scale - 1) / scale;
+    const min_h = (r.font.ch + scale - 1) / scale;
+    if (metrics_changed) c.xdg_toplevel_set_min_size(v.top, @intCast(min_w), @intCast(min_h));
+    const w = @max(v.requested_w, min_w) * scale;
+    const h = @max(v.requested_h, min_h) * scale;
+    if (v.width != w or v.height != h) {
+        if (w > 65535 or h > 65535 or w * h > 0x1fffffff) fatal("Wayland surface too large");
+        for (&v.buffers) |*b| b.deinit();
+        v.width = w;
+        v.height = h;
+    } else if (!metrics_changed) return false;
     v.count = 0;
-    v.width = w;
-    v.height = h;
     r.resize(w / r.font.cw, h / r.font.ch);
     return true;
 }

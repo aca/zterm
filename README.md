@@ -61,6 +61,7 @@ DISPLAY=:1 zterm tmux
 dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 ```
 
+- Press `Ctrl+-` to decrease the font size or `Ctrl+=` to increase it by one step (8–64). The window stays the same size. New windows start at the size set by `ZTERM_PX`.
 - In tmux with the default key bindings, press `Ctrl+b` then `[` to view history, and `q` to leave it. `Ctrl+b` then `d` detaches and returns you to the shell. If you passed tmux as an argument to ZTerm, detaching closes the window.
 - Clicks, drags, and wheel events are passed to programs that enable mouse reporting. To use this in tmux, run `tmux set -g mouse on`.
 - On Termux:X11, dragging over text copies it to the X11 primary selection and the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.

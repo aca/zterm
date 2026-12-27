@@ -22,6 +22,7 @@ motion: bool = false,
 expose: ?Rect = null,
 width: usize = 0,
 height: usize = 0,
+px: u32 = 0,
 wm_delete: c.Atom = 0,
 
 const mask = c.KeyPressMask | c.KeyReleaseMask | c.FocusChangeMask | c.ExposureMask |
@@ -29,6 +30,7 @@ const mask = c.KeyPressMask | c.KeyReleaseMask | c.FocusChangeMask | c.ExposureM
     c.ButtonReleaseMask | c.ButtonMotionMask;
 
 pub fn open(v: *View, r: *const Renderer) void {
+    v.px = r.font.px;
     v.d = c.XOpenDisplay(null) orelse fatal("cannot open X11 display (check DISPLAY)");
     const d = v.d;
     const s = c.XDefaultScreen(d);
@@ -131,9 +133,18 @@ fn freeImage(v: *View) void {
 }
 
 pub fn resize(v: *View, r: *Renderer) bool {
+    const font_changed = r.font.setSize(v.px);
     const w = @max(v.width, r.font.cw);
     const h = @max(v.height, r.font.ch);
-    if (v.image) |img| if (img.width == w and img.height == h) return false;
+    if (v.image == null or v.image.?.width != w or v.image.?.height != h) {
+        v.resizeImage(r, w, h);
+    } else if (!font_changed) return false;
+    r.resize(w / r.font.cw, h / r.font.ch);
+    v.expose = null;
+    return true;
+}
+
+fn resizeImage(v: *View, r: *Renderer, w: usize, h: usize) void {
     if (w > 16384 or h > 16384 or w * h > 33554432) fatal("window too large");
     v.freeImage();
     const s = c.XDefaultScreen(v.d);
@@ -162,9 +173,6 @@ pub fn resize(v: *View, r: *Renderer) bool {
         (img.red_mask == 0xff and img.blue_mask == 0xff0000)))
         fatal("requires an X11 TrueColor visual with 32-bit RGB or BGR pixels");
     r.bgr = img.red_mask == 0xff;
-    r.resize(w / r.font.cw, h / r.font.ch);
-    v.expose = null;
-    return true;
 }
 
 pub fn present(v: *View, r: *Renderer, vt: c.GhosttyTerminal, dirty: bool) void {

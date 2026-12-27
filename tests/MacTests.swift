@@ -22,13 +22,13 @@ final class MacTests: NSObject, NSApplicationDelegate {
         exit(1)
     }
 
-    func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = []) {
+    func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = [], release: Bool = false) {
         let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: mods,
+            with: release ? .keyUp : .keyDown, location: .zero, modifierFlags: mods,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: chars, charactersIgnoringModifiers: chars,
             isARepeat: false, keyCode: code)!
-        view.keyDown(with: event)
+        if release { view.keyUp(with: event) } else { view.keyDown(with: event) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -196,6 +196,14 @@ final class MacTests: NSObject, NSApplicationDelegate {
     // cursor. Exercise multi-cell preedit, shrinking, cancellation and commit.
     func testComposition() {
         let range = NSRange(location: 0, length: 0)
+        let points = view.metrics.pointSize
+        let step = points == 8 ? 1 : -1
+        func zoom(_ delta: Int) {
+            let code: UInt16 = delta > 0 ? 24 : 27
+            let text = delta > 0 ? "=" : "-"
+            key(code, text, .control)
+            key(code, text, release: true)
+        }
         var stage = 0
         var initial: [UInt32] = []
         var composing: [UInt32] = []
@@ -227,11 +235,21 @@ final class MacTests: NSObject, NSApplicationDelegate {
                 precondition(pixels[underline + w * Int(m.scale)] == bg)
                 composing = pixels
                 stage += 1
-                view.unmarkText()
+                zoom(step)
             case 3:
+                precondition(update.clear && m.pointSize == points + step)
+                precondition(pixels[underline..<(underline + 2 * m.cw)].allSatisfy { $0 == fg })
+                stage += 1
+                zoom(-step)
+            case 4:
+                precondition(update.clear && m.pointSize == points && pixels == composing)
+                print("Font shortcuts and Metal redraw during composition passed")
+                stage += 1
+                view.unmarkText()
+            case 5:
                 precondition(pixels == initial, "cancellation must restore the exact previous row")
                 mark("글")
-            case 4:
+            case 6:
                 precondition(pixels == composing, "decomposed Hangul must use the same cell width")
                 stage += 1
                 view.insertText("글", replacementRange: range)

@@ -119,6 +119,7 @@ pub fn resize(s: *Session, r: *const Renderer) void {
     };
     check(c.ghostty_terminal_resize(s.vt, s.grid.columns, s.grid.rows, s.grid.cell_width, s.grid.cell_height));
     s.dirty = true;
+    s.urgent = true;
 }
 
 pub fn mode(s: *const Session, which: c.GhosttyMode) bool {

@@ -71,7 +71,6 @@ final class MetalRenderer {
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     private var glyphs: Glyphs?
-    private var scale: CGFloat = 0
     private var buffer: MTLBuffer?
     private(set) var canvas: MTLTexture?
     #if ZTERM_TEST
@@ -89,9 +88,8 @@ final class MetalRenderer {
 
     func submit(_ frame: Update, layer: CAMetalLayer?, done: @escaping (Bool) -> Void) {
         let m = frame.metrics
-        if scale != m.scale {
+        if glyphs?.metrics !== m {
             glyphs = Glyphs(device: device, metrics: m)
-            scale = m.scale
         }
         let resized = canvas?.width != frame.width || canvas?.height != frame.height
         if resized {

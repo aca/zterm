@@ -13,14 +13,13 @@ fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: Pty, fps: u32) void
     const clip = &in.clip;
     while (true) {
         if (c.wl_display_dispatch_pending(v.display) < 0 or v.quit) return;
+        const now = Session.now();
+        var wake = in.repeat(now);
         if (v.resize(r)) {
             in.controls.anchor = null;
             s.resize(r);
             pty.resize(s.grid);
-            s.urgent = true;
         }
-        const now = Session.now();
-        var wake = in.repeat(now);
         if (!pty.flush(s)) return;
         // Pace bulk output with compositor frame callbacks. An input echo
         // can be submitted before the callback if a free buffer is available.

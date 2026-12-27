@@ -4,6 +4,7 @@ import os
 import pathlib
 import select
 import shutil
+import signal
 import struct
 import subprocess as sp
 import sys
@@ -21,6 +22,15 @@ def child(directory):
     # cursor keys, and leave a known background color in the first cell.
     os.chdir(directory)
     tty.setraw(0)
+
+    def report_size(*_):
+        size = os.get_terminal_size()
+        tmp = pathlib.Path("size.tmp")
+        tmp.write_text(f"{size.columns} {size.lines}")
+        tmp.replace("size")
+
+    signal.signal(signal.SIGWINCH, report_size)
+    report_size()
     os.write(1, b"\033[?25l\033[2J\033[H\033[48;2;33;66;99mhello\033[0m"
                 b"\033[6n\033[?1h\033[?2004h\033[?1002h\033[?1006h")
     with open("received", "wb", buffering=0) as out:
@@ -29,10 +39,6 @@ def child(directory):
             if not data:
                 break
             out.write(data)
-            if b"!" in data:
-                size = os.get_terminal_size()
-                pathlib.Path("size").write_text(f"{size.columns} {size.lines}")
-                os.write(1, b"\033[2J\033[H\033[48;2;33;66;99mhello\033[0m")
 
 
 def wait_for(test, message):
@@ -47,6 +53,22 @@ def wait_for(test, message):
 
 def run(*args, **kw):
     return sp.check_output(args, timeout=5, **kw)
+
+
+def grid(directory):
+    return tuple(map(int, (directory / "size").read_text().split()))
+
+
+def font_shortcuts(directory, shortcut):
+    log = directory / "received"
+    before = log.read_bytes()
+    original = grid(directory)
+    shortcut("minus")
+    wait_for(lambda: grid(directory)[0] > original[0], "Ctrl+- did not increase PTY columns")
+    shortcut("equal")
+    wait_for(lambda: grid(directory) == original, "Ctrl+= did not restore the grid")
+    assert log.read_bytes() == before, "font shortcut reached the PTY"
+    return original
 
 
 @contextlib.contextmanager
@@ -89,15 +111,13 @@ def exercise(directory, shm):
         win = window()
         wait_for(lambda: log.exists() and b"\033[1;6R" in log.read_bytes(), "DSR reply missing")
         wait_for(lambda: has_color(win), "background color missing")
+        original = font_shortcuts(directory, lambda key: run("xdotool", "key", "ctrl+" + key))
         run("xdotool", "key", "ctrl+b", "a", "Up", "Return", "BackSpace", "alt+x", "ctrl+space")
         run("xdotool", "mousemove", "--window", win, "2", "2", "click", "1", "click", "4")
         run("xdotool", "windowsize", win, "560", "330")
-        time.sleep(0.1)
-        run("xdotool", "key", "exclam")
-        wait_for(lambda: (directory / "size").exists(), "PTY did not receive keys")
-        size = (directory / "size").read_text()
-        cols, rows = map(int, size.split())
-        assert cols > 5 and rows > 2, size
+        wait_for(lambda: grid(directory)[0] < original[0], "PTY resize missing")
+        cols, rows = grid(directory)
+        assert cols > 5 and rows > 2, (cols, rows)
         wait_for(lambda: has_color(win), "window failed to redraw after resize")
         # Shift bypasses application mouse reporting for local X selections.
         cw = 560 // cols
@@ -114,7 +134,7 @@ def exercise(directory, shm):
         assert b"\033[200~hello\033[201~" in data, data
         assert "한글".encode() in data, data
         assert app.poll() is None
-        print(f"X11/PTY checks passed (ZTERM_SHM={shm}, resized grid {size})")
+        print(f"X11/PTY checks passed (ZTERM_SHM={shm}, resized grid {cols}×{rows})")
 
 
 def x11_prefix(key):

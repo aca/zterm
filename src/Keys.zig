@@ -1,9 +1,36 @@
 //! X11 and xkbcommon use the same keysym namespace.
 const c = @import("c");
+const options = @import("options.zig");
 
 fn symFor(comptime name: []const u8) u32 {
     return @field(c, (if (@hasDecl(c, "ZTERM_WAYLAND")) "XKB_KEY_" else "XK_") ++ name);
 }
+
+// Consume the matching release even when Ctrl is released first.
+pub const FontKeys = struct {
+    minus: bool = false,
+    equal: bool = false,
+
+    pub fn handle(keys: *FontKeys, sym: c_ulong, mods: c.GhosttyMods, pressed: bool, px: *u32) bool {
+        const held = switch (sym) {
+            symFor("minus") => &keys.minus,
+            symFor("equal") => &keys.equal,
+            else => return false,
+        };
+        if (!pressed) {
+            defer held.* = false;
+            return held.*;
+        }
+        const mask = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT | c.GHOSTTY_MODS_ALT | c.GHOSTTY_MODS_SUPER;
+        held.* = mods & mask == c.GHOSTTY_MODS_CTRL;
+        if (!held.*) return false;
+        px.* = if (sym == symFor("minus"))
+            @max(options.min_font_size, px.* - 1)
+        else
+            @min(options.max_font_size, px.* + 1);
+        return true;
+    }
+};
 
 pub fn keyFor(sym: c_ulong) c.GhosttyKey {
     return switch (sym) {

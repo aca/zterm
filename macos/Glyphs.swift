@@ -3,17 +3,21 @@ import CoreText
 import Metal
 
 // Use device pixels for all terminal geometry, including PTY size reports.
-struct Metrics {
+final class Metrics {
+    static let pointSizes = 8...64
+    let pointSize: Int
     let fonts: [CTFont]
     let cw: Int
     let ch: Int
     let baseline: CGFloat
     let scale: CGFloat
 
-    init(scale: CGFloat) {
+    init(scale: CGFloat, pointSize: Int? = nil) {
         self.scale = scale
         let env = ProcessInfo.processInfo.environment
-        let size = CGFloat(min(64, max(8, Int(env["ZTERM_PX"] ?? "") ?? 14))) * scale
+        let requested = pointSize ?? Int(env["ZTERM_PX"] ?? "") ?? 14
+        self.pointSize = min(Self.pointSizes.upperBound, max(Self.pointSizes.lowerBound, requested))
+        let size = CGFloat(self.pointSize) * scale
         let face = CTFontCreateWithName((env["ZTERM_FONT"] ?? "Menlo") as CFString, size, nil)
         let traits: [CTFontSymbolicTraits] = [[], .traitBold, .traitItalic, [.traitItalic, .traitBold]]
         fonts = traits.map { CTFontCreateCopyWithSymbolicTraits(face, 0, nil, $0, $0) ?? face }
@@ -36,7 +40,7 @@ final class Glyphs {
         let suffix: String?
     }
     let texture: MTLTexture
-    private let metrics: Metrics
+    let metrics: Metrics
     private let mask: CGContext
     private let columns: Int
     private let capacity: Int

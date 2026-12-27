@@ -26,6 +26,7 @@ const VariantCache = [256]Tile;
 ft: c.FT_Library = null,
 matches: *c.FcFontSet = undefined,
 faces: []c.FT_Face = &.{},
+family: [*:0]const u8 = undefined,
 px: u32 = 0,
 cw: usize = 0,
 ch: usize = 0,
@@ -35,6 +36,7 @@ ascii: *TileCache = undefined,
 variants: *VariantCache = undefined,
 
 pub fn init(f: *Font, family: [*:0]const u8, px: u32) void {
+    f.family = family;
     f.px = px;
     f.glyphs = common.allocator.create(GlyphCache) catch fatal("out of memory");
     f.ascii = common.allocator.create(TileCache) catch fatal("out of memory");
@@ -64,6 +66,15 @@ pub fn init(f: *Font, family: [*:0]const u8, px: u32) void {
     f.cw = @intCast(cw);
     f.ch = @intCast(ch);
     f.baseline = @intCast(base);
+}
+
+pub fn setSize(f: *Font, px: u32) bool {
+    if (f.px == px) return false;
+    const family = f.family;
+    f.deinit();
+    f.* = .{};
+    f.init(family, px);
+    return true;
 }
 
 pub fn deinit(f: *Font) void {

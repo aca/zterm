@@ -1,5 +1,6 @@
 //! X11 input, UTF-8 selections and Ghostty's terminal-aware encoders.
 const Controls = @import("Controls.zig");
+const Keys = @import("Keys.zig");
 const c = @import("c");
 const Session = @import("Session.zig");
 const View = @import("View.zig");
@@ -8,6 +9,7 @@ const Input = @This();
 session: *Session,
 view: *View,
 controls: Controls,
+font_keys: Keys.FontKeys = .{},
 im: c.XIM = null,
 ic: c.XIC = null,
 clipboard: c.Atom = 0,
@@ -118,6 +120,8 @@ fn keyEvent(in: *Input, ev: c.XKeyEvent) void {
     const pressed = event.type == c.KeyPress;
     var base = c.XLookupKeysym(&event, 0);
     const state = event.state;
+    const mods = modifiers(state);
+    if (in.font_keys.handle(base, mods, pressed, &in.view.px)) return;
     const shortcut = c.ControlMask | c.ShiftMask;
     if (state & shortcut == shortcut) {
         if (base == c.XK_v) {
@@ -147,7 +151,7 @@ fn keyEvent(in: *Input, ev: c.XKeyEvent) void {
     if (n > 0 and (text[0] < 32 or text[0] == 127)) n = 0;
     if (sym >= c.XK_KP_0 and sym <= c.XK_KP_9) base = sym;
     const action: c.GhosttyKeyAction = if (pressed) c.GHOSTTY_KEY_ACTION_PRESS else c.GHOSTTY_KEY_ACTION_RELEASE;
-    in.controls.sendKey(@import("Keys.zig").keyFor(base), action, modifiers(state), if (base >= 32 and base < 127) @intCast(base) else 0, text[0..@intCast(n)]);
+    in.controls.sendKey(Keys.keyFor(base), action, mods, if (base >= 32 and base < 127) @intCast(base) else 0, text[0..@intCast(n)]);
 }
 
 fn heldButton(state: c_uint) c_uint {
@@ -186,6 +190,7 @@ pub fn handle(in: *Input, ev: *const c.XEvent) void {
         c.ButtonPress, c.ButtonRelease, c.MotionNotify => in.pointer(ev),
         c.FocusIn, c.FocusOut => {
             const focused = ev.type == c.FocusIn;
+            if (!focused) in.font_keys = .{};
             if (in.ic != null) {
                 if (focused) c.XSetICFocus(in.ic) else c.XUnsetICFocus(in.ic);
             }

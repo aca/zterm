@@ -3,6 +3,9 @@ const c = @import("c");
 const common = @import("common.zig");
 const Renderer = @import("Renderer.zig");
 
+pub const min_font_size = 8;
+pub const max_font_size = 64;
+
 fn setting(name: [*:0]const u8, default: u32, min: u32, max: u32) u32 {
     const text = common.env(name) orelse return default;
     const n = std.fmt.parseInt(u32, text, 10) catch 0;
@@ -31,6 +34,6 @@ pub fn parse(argc: c_int, argv: [*:null]?[*:0]u8, r: *Renderer) ?Options {
     _ = c.setlocale(c.LC_CTYPE, "");
     const fps = setting("ZTERM_FPS", 60, 1, 240);
     const font: [:0]const u8 = common.env("ZTERM_FONT") orelse "DejaVu Sans Mono";
-    r.init(font.ptr, setting("ZTERM_PX", 18, 8, 64));
+    r.init(font.ptr, setting("ZTERM_PX", 18, min_font_size, max_font_size));
     return .{ .command = command, .fps = fps };
 }
