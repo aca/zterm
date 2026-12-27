@@ -32,7 +32,6 @@ dist/ZTerm.app/Contents/MacOS/ZTerm zsh
 - The title bar and window buttons hide automatically. Move the pointer into the top 5 pt of the window to reveal the title bar. Drag the title bar to move the window, or drag a corner to resize it. Even while the title bar is hidden, `⌘M` minimizes the window and `⌘W` closes it.
 - Copy dragged text with `⌘C` and paste with `⌘V`. If a program is using the mouse, hold `Shift` while dragging. `Option` is passed to the terminal as the Alt key.
 - While composing Korean, the full two-cell width of the current character is underlined. When you commit it, the underline disappears in place. Glyphs are cached as monochrome masks drawn with Core Text, so color emoji support is limited.
-- Metal display sync is off by default for faster input response. If you see screen tearing, run `ZTERM_VSYNC=1 dist/ZTerm.app/Contents/MacOS/ZTerm`.
 
 ## Installing on Android ARM64
 
@@ -80,9 +79,9 @@ When nothing changes, ZTerm waits for events with no cursor blinking or periodic
 
 On all three platforms, continuous output is processed with a time budget of 0.5 ms per pass. The time is checked after each chunk of data is processed, so a single batch can exceed this value. The read loop exits immediately on the first output after a key press or when there is a response to send to the program. On macOS, if the PTY is momentarily empty after a pass has read at least 1 KiB, ZTerm waits up to 50 µs for more data to arrive.
 
-On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. The finished screen is copied to the display texture within the GPU. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+On macOS, only changed cells are redrawn with Metal. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
 
-In the default asynchronous display mode, up to 3 display buffers are used so that new input can be shown even while macOS is still displaying an earlier frame. With `ZTERM_VSYNC=1`, up to 2 are used. The memory for the one additional buffer depends on the window's actual pixel count.
+Up to 3 IOSurface images are used in turn, so new input can be drawn while macOS is still displaying an earlier frame. Each image remembers which columns of each row changed while it was not in use, and only those are copied from the newest image before drawing. An image that macOS is still reading is never modified. The memory for each image depends on the window's actual pixel count.
 
 In addition to basic ASCII, Termux:X11 and Wayland cache up to 256 glyphs that differ in color, weight, slant, or width. Korean text and tmux borders use this cache too. Pixel memory is allocated only when needed. If only the two ends of the status line change, the area in between is skipped, and when the same range changes in adjacent rows, it is sent in one transfer.
 
@@ -95,7 +94,6 @@ On Termux:X11 with MIT-SHM, PTY processing continues while the X server reads th
 | `ZTERM_FPS` | `60` | Maximum refresh rate during heavy output, 1–240 |
 | `ZTERM_PX` | Mac 14, X11/Wayland 18 | Font size, 8–64; points on Mac, pixels on X11, logical pixels on Wayland |
 | `ZTERM_FONT` | IosevkaTermSlab Nerd Font | Monospace font name. If the default font is not installed, Mac uses Menlo and X11/Wayland uses DejaVu Sans Mono |
-| `ZTERM_VSYNC` | `0` | Set to `1` on Mac to enable display sync |
 | `ZTERM_SHM` | Automatic | Set to `0` on X11 to disable shared memory |
 
 ```sh
@@ -167,7 +165,7 @@ The app implementation and rendering tests are written in Zig. At build time, `z
 
 - `make mac-ime-test` checks the underline width during Korean composition, and the display after commit and cancel, in the Metal output without needing the Mac's display to be on.
 - All three platforms check the default shell, the `sh` fallback, and explicitly specified commands and arguments. Tests of real tmux splits and reattaching run only when tmux is installed.
-- On Mac, `make test` checks a real window, Metal pixels, the PTY, and delivery of composed strings. It requires Python 3. Keep the display on and the test window visible during the test. It sets the regular output cap to 1 FPS and has the PTY child echo back 30 synthetic key events. It measures from the test window's `keyDown` call to the GPU completion callback and Metal's `presentedTime`. The physical keyboard, panel response, and tmux's own latency are not included. You can compare with `ZTERM_VSYNC=1 make mac-test`.
+- On Mac, `make test` checks a real window, Metal pixels, the PTY, and delivery of composed strings. It requires Python 3. Keep the display on and the test window visible during the test. It sets the regular output cap to 1 FPS and has the PTY child echo back 30 synthetic key events. It measures from the test window's `keyDown` call until the finished image is set on the window's layer. macOS composition time, the physical keyboard, panel response, and tmux's own latency are not included. It also checks that incrementally drawn frames match full redraws pixel for pixel.
 - `make wayland-test` checks a real PTY, keyboard input, Korean, the clipboard, screen colors, resizing, and tmux in a separate Sway session with XWayland disabled. It requires Python 3, Sway, wtype, grim, and wl-clipboard. The underline during Korean composition and cancellation are verified separately using renderer pixels.
 - `make bench` and `make wayland-bench` verify rendering, then repeat output updates on a 120×40 screen: a single cell, 40 rows, both ends of the status line, a scrolling log, and output mixing colors and Korean. They print CPU time per frame and, for some workloads, the updated area. Screen transfer time and device power are not included.
 - `make x11-test` verifies CPU rendering, that scrollback stays at 0 rows after 10,000 lines of output, input prioritization, and X11 input. It requires Python 3, Xvfb, xdotool, xwd, xclip, and a UTF-8 locale. It uses a separate X server and a temporary tmux socket.

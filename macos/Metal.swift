@@ -1,5 +1,7 @@
+import CoreGraphics
+import CoreVideo
+import IOSurface
 import Metal
-import QuartzCore
 
 // The main thread writes the snapshot only when no GPU work is in flight.
 // Own the bytes because a resize or close can free Zig's buffers at any time.
@@ -64,17 +66,55 @@ private let source = """
     }
     """
 
+// One displayable image. The window server reads it directly, so an image is
+// only drawn again once a newer one has replaced it on screen.
+final class Frame {
+    let surface: IOSurface
+    let texture: MTLTexture
+    // Pixel columns in each grid row that differ from the newest image. The
+    // last entry is the margin below the grid.
+    fileprivate var stale: [Range<Int>]
+
+    fileprivate init?(device: MTLDevice, width: Int, height: Int, rows: Int) {
+        let bytes = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderWrite, .renderTarget]
+        #if arch(x86_64)
+            d.storageMode = .managed
+        #else
+            d.storageMode = .shared
+        #endif
+        guard
+            let surface = IOSurface(properties: [
+                .width: width, .height: height, .bytesPerElement: 4, .bytesPerRow: bytes,
+                .pixelFormat: kCVPixelFormatType_32BGRA,
+            ]), let texture = device.makeTexture(descriptor: d, iosurface: surface, plane: 0)
+        else { return nil }
+        // Untagged surfaces skip color matching and look oversaturated on P3 displays.
+        if let colors = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() {
+            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, colors)
+        }
+        self.surface = surface
+        self.texture = texture
+        stale = Array(repeating: 0..<width, count: rows + 1)
+    }
+}
+
 // Called on a serial worker. The app permits one frame in flight, so the
-// cache, instance buffer, and retained texture can all be reused safely.
+// cache, instance buffer, and images can all be reused safely.
 final class MetalRenderer {
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     private var glyphs: Glyphs?
     private var buffer: MTLBuffer?
-    private(set) var canvas: MTLTexture?
+    private var frames: [Frame] = []
+    private var front: Frame?
+    private var painted: [Range<Int>] = []
     #if ZTERM_TEST
-        var onPresent: (([ZTermTile], Double) -> Void)?
+        var canvas: MTLTexture? { front?.texture }
+        var image: IOSurface? { front?.surface }
     #endif
 
     init() throws {
@@ -86,36 +126,122 @@ final class MetalRenderer {
         pipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "paint")!)
     }
 
-    func submit(_ frame: Update, layer: CAMetalLayer?, done: @escaping (Bool) -> Void) {
+    // Whether a frame of this size can start without drawing on an image that
+    // the window server may still be reading. Call only between frames.
+    func ready(width: Int, height: Int) -> Bool {
+        frames.count < 3 || frames[0].texture.width != width || frames[0].texture.height != height
+            || frames.contains { $0 !== front && !$0.surface.isInUse }
+    }
+
+    func reset() {
+        frames = []
+        front = nil
+    }
+
+    private func nextFrame(width: Int, height: Int, rows: Int) -> Frame? {
+        if let old = frames.first,
+            old.texture.width != width || old.texture.height != height || old.stale.count != rows + 1
+        {
+            reset()
+        }
+        if let free = frames.first(where: { $0 !== front && !$0.surface.isInUse }) { return free }
+        guard frames.count < 3,
+            let frame = Frame(device: device, width: width, height: height, rows: rows)
+        else { return nil }
+        frames.append(frame)
+        return frame
+    }
+
+    // Bring an older image up to date with the front one. Skip columns that
+    // this frame repaints anyway: drawing cells is cheaper than copying them.
+    private func catchUp(_ back: Frame, from front: Frame, _ frame: Update, _ command: MTLCommandBuffer) {
+        let ch = frame.metrics.ch
+        var encoder: MTLBlitCommandEncoder?
+        func copy(_ x: Range<Int>, _ y: Range<Int>) {
+            guard !x.isEmpty, !y.isEmpty else { return }
+            if encoder == nil { encoder = command.makeBlitCommandEncoder() }
+            encoder?.copy(
+                from: front.texture, sourceSlice: 0, sourceLevel: 0,
+                sourceOrigin: MTLOrigin(x: x.lowerBound, y: y.lowerBound, z: 0),
+                sourceSize: MTLSize(width: x.count, height: y.count, depth: 1),
+                to: back.texture, destinationSlice: 0, destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: x.lowerBound, y: y.lowerBound, z: 0))
+        }
+        // Rows with equal columns share one copy.
+        var columns = 0..<0
+        var first = 0
+        for row in 0...back.stale.count {
+            var next = 0..<0
+            if row < back.stale.count {
+                next = back.stale[row]
+                let paint = painted[row]
+                if next.lowerBound >= paint.lowerBound && next.upperBound <= paint.upperBound { next = 0..<0 }
+            }
+            if next == columns { continue }
+            copy(columns, first * ch..<min(row * ch, frame.height))
+            columns = next
+            first = row
+        }
+        encoder?.endEncoding()
+    }
+
+    // Record what this frame changes in the images that don't receive it.
+    // Afterwards, painted holds only the rows that tiles cover without gaps.
+    private func track(_ frame: Update, rows: Int, back: Frame) {
+        let m = frame.metrics
+        painted.removeAll(keepingCapacity: true)
+        painted.append(contentsOf: repeatElement(0..<0, count: rows + 1))
+        var covered = 0
+        for (i, tile) in frame.tiles.enumerated() {
+            let row = Int(tile.y) / m.ch
+            let x = Int(tile.x)
+            let end = x + Int(tile.width) * m.cw
+            if painted[row].isEmpty {
+                painted[row] = x..<end
+                covered = 0
+            } else {
+                painted[row] = painted[row].lowerBound..<end
+            }
+            covered += end - x
+            guard i + 1 == frame.tiles.count || frame.tiles[i + 1].y != tile.y else { continue }
+            for other in frames where other !== back { other.stale[row].formUnion(painted[row]) }
+            if covered < painted[row].count { painted[row] = 0..<0 }
+        }
+        guard frame.clear else { return }
+        for other in frames where other !== back {
+            for row in other.stale.indices { other.stale[row] = 0..<frame.width }
+        }
+    }
+
+    func submit(_ frame: Update, done: @escaping (IOSurface?) -> Void) {
         let m = frame.metrics
         if glyphs?.metrics !== m {
             glyphs = Glyphs(device: device, metrics: m)
         }
-        let resized = canvas?.width != frame.width || canvas?.height != frame.height
-        if resized {
-            let d = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm,
-                width: frame.width, height: frame.height, mipmapped: false)
-            d.usage = [.shaderWrite, .renderTarget]
-            d.storageMode = .private
-            canvas = device.makeTexture(descriptor: d)
-        }
-        guard let canvas, let command = queue.makeCommandBuffer() else {
-            done(false)
+        let rows = max(1, frame.height / m.ch)
+        guard let back = nextFrame(width: frame.width, height: frame.height, rows: rows),
+            frame.clear || front != nil, let command = queue.makeCommandBuffer()
+        else {
+            done(nil)
             return
         }
-        if resized || frame.clear {
+        track(frame, rows: rows, back: back)
+        if frame.clear {
             let bg = frame.background
             let pass = MTLRenderPassDescriptor()
             let target = pass.colorAttachments[0]!
-            target.texture = canvas
+            target.texture = back.texture
             target.loadAction = .clear
             target.storeAction = .store
             target.clearColor = MTLClearColor(
                 red: Double(bg >> 16) / 255,
                 green: Double((bg >> 8) & 255) / 255, blue: Double(bg & 255) / 255, alpha: 1)
             command.makeRenderCommandEncoder(descriptor: pass)!.endEncoding()
+        } else {
+            catchUp(back, from: front!, frame, command)
         }
+        for row in back.stale.indices { back.stale[row] = 0..<0 }
+        front = back
         let stride = 2 * MemoryLayout<SIMD4<UInt32>>.stride
         let bytes = frame.tiles.count * stride
         if (buffer?.length ?? 0) < bytes {
@@ -140,7 +266,7 @@ final class MetalRenderer {
                 var size = SIMD2(UInt32(m.ch), UInt32(m.scale))
                 encoder.setBytes(&size, length: 8, index: 1)
                 encoder.setTexture(glyphs!.texture, index: 0)
-                encoder.setTexture(canvas, index: 1)
+                encoder.setTexture(back.texture, index: 1)
                 encoder.dispatchThreadgroups(
                     MTLSize(width: end - first, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
@@ -149,29 +275,14 @@ final class MetalRenderer {
             if end < frame.tiles.count { glyphs = Glyphs(device: device, metrics: m) }
             first = end
         }
-        if let layer {
-            guard let drawable = layer.nextDrawable(), drawable.texture.width == frame.width,
-                drawable.texture.height == frame.height
-            else {
-                done(false)
-                return
-            }
-            let blit = command.makeBlitCommandEncoder()!
-            blit.copy(from: canvas, to: drawable.texture)
-            blit.endEncoding()
-            #if ZTERM_TEST
-                if let callback = onPresent {
-                    // Presentation can arrive after the snapshot has been reused.
-                    let tiles = frame.tiles
-                    drawable.addPresentedHandler { result in
-                        let time = result.presentedTime
-                        DispatchQueue.main.async { callback(tiles, time) }
-                    }
-                }
-            #endif
-            command.present(drawable)
-        }
-        command.addCompletedHandler { done($0.status == .completed) }
+        command.addCompletedHandler { done($0.status == .completed ? back.surface : nil) }
         command.commit()
+    }
+}
+
+extension Range where Bound == Int {
+    fileprivate mutating func formUnion(_ other: Range<Int>) {
+        if other.isEmpty { return }
+        self = isEmpty ? other : Swift.min(lowerBound, other.lowerBound)..<Swift.max(upperBound, other.upperBound)
     }
 }

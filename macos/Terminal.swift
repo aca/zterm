@@ -1,8 +1,9 @@
 import AppKit
+import IOSurface
 import QuartzCore
 
 final class Terminal: NSView, NSWindowDelegate {
-    let surface = CAMetalLayer()
+    let surface = CALayer()
     let renderer: MetalRenderer
     let pasteboard: NSPasteboard
     let worker = DispatchQueue(label: "zterm.metal", qos: .userInteractive)
@@ -36,16 +37,9 @@ final class Terminal: NSView, NSWindowDelegate {
         self.renderer = renderer
         self.pasteboard = pasteboard
         super.init(frame: frame)
-        surface.device = renderer.device
-        surface.pixelFormat = .bgra8Unorm
-        surface.framebufferOnly = false
         surface.isOpaque = true
-        // The application already coalesces output. Do not add another vblank
-        // wait to interactive frames unless the user prefers synchronization.
-        surface.displaySyncEnabled = ProcessInfo.processInfo.environment["ZTERM_VSYNC"] == "1"
-        // With async presentation a third drawable lets a key echo replace
-        // an older pending frame without waiting on the window compositor.
-        surface.maximumDrawableCount = surface.displaySyncEnabled ? 2 : 3
+        // Don't stretch the last image while a resized one is being drawn.
+        surface.contentsGravity = .topLeft
         layer = surface
         wantsLayer = true
     }
@@ -62,7 +56,6 @@ final class Terminal: NSView, NSWindowDelegate {
             width: max(1, (bounds.width * scale).rounded()),
             height: max(1, (bounds.height * scale).rounded()))
         surface.contentsScale = scale
-        surface.drawableSize = size
     }
 
     func start(_ args: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) {
@@ -133,6 +126,17 @@ final class Terminal: NSView, NSWindowDelegate {
         schedule()
     }
 
+    private func wake(at deadline: DispatchTime) {
+        timer?.cancel()
+        timerDeadline = deadline
+        let work = DispatchWorkItem { [weak self] in
+            self?.timer = nil
+            self?.schedule()
+        }
+        timer = work
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+    }
+
     private func schedule() {
         guard master >= 0, !drawing else { return }
         guard offscreen || window?.occlusionState.contains(.visible) == true else { return }
@@ -141,19 +145,17 @@ final class Terminal: NSView, NSWindowDelegate {
         if delay > 0 {
             let deadline = DispatchTime.now() + .microseconds(Int(delay))
             if timer == nil || deadline + .microseconds(100) < timerDeadline {
-                timer?.cancel()
-                timerDeadline = deadline
-                let work = DispatchWorkItem { [weak self] in
-                    self?.timer = nil
-                    self?.schedule()
-                }
-                timer = work
-                DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+                wake(at: deadline)
             }
             return
         }
         timer?.cancel()
         timer = nil
+        // Keep collecting changes while the window server holds every image.
+        guard renderer.ready(width: Int(size.width), height: Int(size.height)) else {
+            wake(at: .now() + .milliseconds(1))
+            return
+        }
         var frame = ZTermFrame()
         zterm_render(&frame)
         if frame.cursorX >= 0 {
@@ -170,33 +172,39 @@ final class Terminal: NSView, NSWindowDelegate {
         let update = snapshot!
         update.load(frame)
         drawing = true
-        worker.async { [renderer, target = offscreen ? nil : surface, weak self] in
+        worker.async { [renderer, weak self] in
             autoreleasepool {
-                renderer.submit(update, layer: target) { [weak self] ok in
+                renderer.submit(update) { [weak self] image in
                     DispatchQueue.main.async {
-                        self?.completed(update, ok: ok)
+                        self?.completed(update, image)
                     }
                 }
             }
         }
     }
 
-    private func completed(_ update: Update, ok: Bool) {
+    private func completed(_ update: Update, _ image: IOSurface?) {
         guard master >= 0 else { return }
         drawing = false
-        if !ok {
-            // A resize can retire a drawable before the worker acquires it.
+        if let image {
+            failures = 0
+            // A frame can finish after the window was resized again.
+            if !offscreen && image.width == Int(size.width) && image.height == Int(size.height) {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                surface.contents = image
+                CATransaction.commit()
+            }
+            #if ZTERM_TEST
+                onFrame?(update)
+            #endif
+        } else {
             failures += 1
             zterm_invalidate()
             if failures > 2 {
                 fputs("zterm: unable to present Metal frame\n", stderr)
                 return
             }
-        } else {
-            failures = 0
-            #if ZTERM_TEST
-                onFrame?(update)
-            #endif
         }
         schedule()
     }

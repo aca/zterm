@@ -165,7 +165,7 @@ def child(root, count, rounds, load):
 
 def run(root, app, cmd, count, rounds, load=False):
     root.mkdir()
-    env = dict(os.environ, ZTERM_FONT="Menlo", ZTERM_PX="14", ZTERM_FPS="60", ZTERM_VSYNC="0")
+    env = dict(os.environ, ZTERM_FONT="Menlo", ZTERM_PX="14", ZTERM_FPS="60")
     for key in ["TMUX", "TMUX_PANE", "COLUMNS", "LINES"]:
         env.pop(key, None)
     client = [sys.executable, str(HERE), "--child", str(root), str(count), str(rounds), str(int(load))]

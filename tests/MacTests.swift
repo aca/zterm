@@ -8,7 +8,6 @@ final class MacTests: NSObject, NSApplicationDelegate {
     var view: Terminal!
     var sent: Double = 0
     var completed = [Double]()
-    var presented = [Double]()
     var expecting: UInt32 = 0
     var checkedPixels = false
     var finished = false
@@ -47,11 +46,20 @@ final class MacTests: NSObject, NSApplicationDelegate {
         window = TerminalWindow(terminal: view)
         window.setFrameTopLeftPoint(NSPoint(x: 10, y: 540))
         window.makeFirstResponder(view)
+        view.onExit = { [self] in
+            clipboard.releaseGlobally()
+            exit(finished ? 0 : 1)
+        }
         if mode == "compose" {
             verifyWindow()
             verifyFrameReuse()
             view.offscreen = true
             testComposition()
+        } else if mode == "frames" {
+            view.offscreen = true
+            // Leave margins that don't fit a whole cell.
+            window.setContentSize(NSSize(width: 733, height: 397))
+            testFrames()
         } else if mode == "echo" {
             view.onFrame = { [self] update in
                 if !checkedPixels, update.tiles.contains(where: { $0.cp == 65 && $0.bg == 0x214263 }) {
@@ -62,15 +70,11 @@ final class MacTests: NSObject, NSApplicationDelegate {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in sendEcho() }
                     }
                 }
-                if !finished && expecting != 0 && update.tiles.contains(where: { $0.cp == expecting }) {
-                    completed.append((CACurrentMediaTime() - sent) * 1000)
-                }
-            }
-            renderer.onPresent = { [self] tiles, time in
-                guard !finished, expecting != 0, tiles.contains(where: { $0.cp == expecting }) else {
+                guard !finished, expecting != 0, update.tiles.contains(where: { $0.cp == expecting }) else {
                     return
                 }
-                if time > sent { presented.append((time - sent) * 1000) }
+                precondition(view.surface.contents as? IOSurface === renderer.image)
+                completed.append((CACurrentMediaTime() - sent) * 1000)
                 if completed.count >= 30 {
                     finished = true
                     report()
@@ -97,10 +101,6 @@ final class MacTests: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        view.onExit = { [self] in
-            clipboard.releaseGlobally()
-            exit(finished ? 0 : 1)
-        }
         view.start(CommandLine.unsafeArgv.advanced(by: 2))
         if !view.offscreen {
             window.ignoresMouseEvents = true
@@ -109,7 +109,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
             NSApp.activate()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [self] in
-            print("timeout", checkedPixels, completed.count, presented.count)
+            print("timeout", checkedPixels, completed.count)
             exit(2)
         }
     }
@@ -229,7 +229,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
             let pixels = readRow(update, columns: 6)
             let underline = (m.ch - 2 * Int(m.scale)) * w + start
             // Default colors from src/Theme.zig.
-            let fg: UInt32 = 0xffb4_bdc3
+            let fg: UInt32 = 0xffc9_c4ba
             let bg: UInt32 = 0xff00_0000
             let cursor: UInt32 = 0xffc4_cacf
             func mark(_ text: String) {
@@ -284,28 +284,66 @@ final class MacTests: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Incremental frames, including ones drawn on images that missed earlier
+    // frames, must match a complete redraw of the same screen.
+    func testFrames() {
+        var incremental: [UInt32]?
+        var checked = 0
+        var frames = 0
+        var started = false
+        view.onFrame = { [self] update in
+            // Skip blank frames until the child has drawn its status line.
+            started = started || update.tiles.contains { $0.cp == 115 }
+            guard started else { return }
+            let pixels = read(width: update.width, height: update.height)
+            if let expected = incremental {
+                precondition(update.clear)
+                precondition(pixels == expected, "frame \(checked) differs from a full redraw")
+                incremental = nil
+                checked += 1
+                key(49, " ")
+                return
+            }
+            // A full redraw resets all images. Let them fall behind in between.
+            frames += 1
+            if frames % 5 != 0 {
+                key(49, " ")
+                return
+            }
+            incremental = pixels
+            zterm_invalidate()
+            view.pump()
+        }
+        view.onExit = {
+            precondition(checked > 50)
+            print("\(frames) incremental frames, \(checked) matched full redraws")
+            exit(0)
+        }
+    }
+
     func readRow(_ update: Update, columns: Int) -> [UInt32] {
+        read(width: columns * update.metrics.cw, height: update.metrics.ch)
+    }
+
+    func read(width: Int, height: Int) -> [UInt32] {
         let r = view.renderer
         let command = r.device.makeCommandQueue()!.makeCommandBuffer()!
         let blit = command.makeBlitCommandEncoder()!
-        let cw = update.metrics.cw
-        let ch = update.metrics.ch
-        let width = columns * cw
         let stride = ((width * 4 + 255) / 256) * 256
-        let data = r.device.makeBuffer(length: stride * ch, options: .storageModeShared)!
+        let data = r.device.makeBuffer(length: stride * height, options: .storageModeShared)!
         blit.copy(
             from: r.canvas!, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-            sourceSize: MTLSize(width: width, height: ch, depth: 1), to: data, destinationOffset: 0,
-            destinationBytesPerRow: stride, destinationBytesPerImage: stride * ch)
+            sourceSize: MTLSize(width: width, height: height, depth: 1), to: data, destinationOffset: 0,
+            destinationBytesPerRow: stride, destinationBytesPerImage: stride * height)
         blit.endEncoding()
         command.commit()
         command.waitUntilCompleted()
         let p = data.contents().assumingMemoryBound(to: UInt32.self)
-        var row: [UInt32] = []
-        for y in 0..<ch {
-            row.append(contentsOf: UnsafeBufferPointer(start: p + y * stride / 4, count: width))
+        var pixels: [UInt32] = []
+        for y in 0..<height {
+            pixels.append(contentsOf: UnsafeBufferPointer(start: p + y * stride / 4, count: width))
         }
-        return row
+        return pixels
     }
 
     func verifyPixels(_ update: Update) {
@@ -330,8 +368,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
                 format: "n=%d median %.2f ms p95 %.2f ms", samples.count,
                 samples[samples.count / 2], samples[Int(Double(samples.count) * 0.95)])
         }
-        print("keyDown to GPU completion", stats(completed))
-        print("keyDown to drawable presentation", stats(presented))
+        print("keyDown to layer update", stats(completed))
         precondition(completed.sorted()[15] < 500, "input delayed by output FPS cap")
     }
 }

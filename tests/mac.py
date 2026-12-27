@@ -1,6 +1,7 @@
 """Private PTY echo, native window, Metal presentation and tmux integration."""
 import os
 import pathlib
+import random
 import shutil
 import subprocess as sp
 import sys
@@ -65,12 +66,47 @@ def child():
             os.write(1, b"\033[2;1H" + data[-1:])
 
 
+def frames():
+    """Send one screen change per key: line feeds, regions, inserts and noise."""
+    tty.setraw(0)
+    rng = random.Random(7)
+    rows = os.get_terminal_size().lines
+    count = 0
+
+    def line():
+        nonlocal count
+        count += 1
+        return rng.choice([
+            f"{count} plain text",
+            f"\033[1;3{count % 8}m{count} bold\033[0m 한글 e\u0301 \033[4;44munder\033[0m",
+            "", f"\033[48;2;{count % 256};30;60m{count}\033[K\033[0m"])
+
+    # Synchronized output makes each step exactly one frame.
+    os.write(1, ("\033[?2026h\033[2J\033[H" + "\r\n".join(line() for _ in range(rows - 1))
+                 + f"\033[{rows};1H\033[7mstatus\033[0m\033[1;{rows - 1}r\033[?2026l").encode())
+    for step in range(400):
+        assert os.read(0, 1) == b" "
+        n = rng.randint(1, 6)
+        at = rng.randint(1, rows - 4)
+        out = rng.choice([
+            f"\033[{rows - 1};1H" + "".join("\r\n" + line() for _ in range(n)),
+            f"\033[1;1H\033[{n}L" + "\r\n".join(line() for _ in range(n)),
+            f"\033[{at};1H\033[{n}M", f"\033[{at};1H\033[{n}L" + line(),
+            f"\033[{at};{rng.randint(1, 40)}H" + line(),
+            f"\033[{n}S", f"\033[{n}T\033[{at};3H",
+            f"\033]11;#{step % 256:02x}2030\033\\",
+        ])
+        # Always produce a visible change, even if only blank rows moved.
+        os.write(1, ("\033[?2026h" + out + f"\0337\033[{rows};10H{step}\0338\033[?2026l").encode())
+
+
 def main(root, test, app):
     check_startup(app)
     check_burst(root, app)
     log = root / "received"
     env = dict(os.environ, HOME=str(root), SHELL="/bin/sh", ZTERM_FPS="1")
     sp.run([test, "compose", sys.executable, __file__, "--compose"], env=env, check=True, timeout=15)
+    sp.run([test, "frames", sys.executable, __file__, "--frames"], env=dict(env, ZTERM_FPS="240"), check=True, timeout=15)
     run = sp.run([test, "echo", sys.executable, __file__, "--child", str(log)], env=env, timeout=15)
     assert log.exists() and log.read_bytes() == b"ab" * 15 + b"q", log.read_bytes() if log.exists() else run
     run.check_returncode()
@@ -104,6 +140,8 @@ if __name__ == "__main__":
         assert committed == "글".encode(), committed
         os.write(1, committed)
         os.read(0, 1)  # Keep the PTY open until Metal readback completes.
+    elif sys.argv[1] == "--frames":
+        frames()
     elif sys.argv[1] == "--burst":
         burst()
     elif sys.argv[1] == "--child":
