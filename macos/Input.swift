@@ -33,9 +33,8 @@ extension Terminal: NSTextInputClient {
     }
 
     private func pasteShortcut(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-            event.modifierFlags.intersection([.control, .shift, .option, .command]) == .command
-        else { return false }
+        let flags = event.modifierFlags.intersection([.control, .shift, .option, .command])
+        guard event.type == .keyDown, flags == .command || flags == [.control, .shift] else { return false }
         // A Korean input source can report the jamo on the V key.
         let key = event.charactersIgnoringModifiers
         guard key == "v" || key == "V" || (event.keyCode == 9 && (key == "ㅍ" || key == "ᄑ"))

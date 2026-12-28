@@ -49,7 +49,7 @@ def child():
     data = b""
     size = os.get_terminal_size()
     prefix = (b"\033[1;11R\x02\033OA\r\x7f\033x\x00" + "한글".encode()
-              + "\033[200~한글 paste\033[201~".encode() * 2
+              + "\033[200~한글 paste\033[201~".encode() * 4
               + b"\x16\033[<0;1;1M\033[<0;1;1m")
     while True:
         data += os.read(0, 8192)

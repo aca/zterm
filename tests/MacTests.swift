@@ -242,6 +242,8 @@ final class MacTests: NSObject, NSApplicationDelegate {
         for chars in ["v", "ㅍ"] {
             key(9, chars, .command)
             key(9, chars, release: true)
+            key(9, chars.uppercased(), [.control, .shift])
+            key(9, chars, release: true)
         }
         key(9, "v", .control)
         zterm_pointer(2, 2, 1, 0, false, true)

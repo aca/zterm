@@ -30,7 +30,7 @@ dist/ZTerm.app/Contents/MacOS/ZTerm zsh
 ```
 
 - The title bar and window buttons hide automatically. Move the pointer into the top 5 pt of the window to reveal the title bar. Drag the title bar to move the window, or drag a corner to resize it. Even while the title bar is hidden, `⌘M` minimizes the window and `⌘W` closes it.
-- Copy dragged text with `⌘C` and paste with `⌘V`. If a program is using the mouse, hold `Shift` while dragging. `Option` is passed to the terminal as the Alt key.
+- Copy dragged text with `⌘C` and paste with `⌘V` or `Ctrl+Shift+V`. If a program is using the mouse, hold `Shift` while dragging. `Option` is passed to the terminal as the Alt key.
 - While composing Korean, the full two-cell width of the current character is underlined. When you commit it, the underline disappears in place. Glyphs are cached as monochrome masks drawn with Core Text, so color emoji support is limited.
 
 ## Installing on Android ARM64
