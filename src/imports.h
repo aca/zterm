@@ -15,6 +15,7 @@
 #include <xkbcommon/xkbcommon-compose.h>
 #include "xdg-shell.h"
 #include "text-input.h"
+#include "ext-data-control.h"
 #else
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>

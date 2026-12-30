@@ -25,7 +25,7 @@ height: usize = 0,
 px: u32 = 0,
 wm_delete: c.Atom = 0,
 
-const mask = c.KeyPressMask | c.KeyReleaseMask | c.FocusChangeMask | c.ExposureMask |
+const mask = c.PropertyChangeMask | c.KeyPressMask | c.KeyReleaseMask | c.FocusChangeMask | c.ExposureMask |
     c.StructureNotifyMask | c.VisibilityChangeMask | c.ButtonPressMask |
     c.ButtonReleaseMask | c.ButtonMotionMask;
 

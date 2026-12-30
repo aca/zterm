@@ -1,4 +1,6 @@
 //! X11 input, UTF-8 selections and Ghostty's terminal-aware encoders.
+const std = @import("std");
+const common = @import("common.zig");
 const Controls = @import("Controls.zig");
 const Keys = @import("Keys.zig");
 const c = @import("c");
@@ -17,6 +19,12 @@ clipboard: c.Atom = 0,
 targets: c.Atom = 0,
 utf8: c.Atom = 0,
 paste_atom: c.Atom = 0,
+osc_atom: c.Atom = 0,
+incr: c.Atom = 0,
+osc_copy: ?[]u8 = null,
+osc_read: ?bool = null,
+incremental: bool = false,
+received: std.ArrayList(u8) = .empty,
 
 pub fn init(s: *Session, v: *View) Input {
     const d = v.d;
@@ -27,6 +35,8 @@ pub fn init(s: *Session, v: *View) Input {
         .clipboard = c.XInternAtom(d, "CLIPBOARD", 0),
         .targets = c.XInternAtom(d, "TARGETS", 0),
         .utf8 = c.XInternAtom(d, "UTF8_STRING", 0),
+        .osc_atom = c.XInternAtom(d, "ZTERM_OSC52", 0),
+        .incr = c.XInternAtom(d, "INCR", 0),
         .paste_atom = c.XInternAtom(d, "ZTERM_PASTE", 0),
     };
     _ = c.XSetLocaleModifiers("");
@@ -50,6 +60,8 @@ pub fn init(s: *Session, v: *View) Input {
 pub fn deinit(in: *Input) void {
     if (in.ic != null) c.XDestroyIC(in.ic);
     if (in.im != null) _ = c.XCloseIM(in.im);
+    if (in.osc_copy) |text| common.allocator.free(text);
+    in.received.deinit(common.allocator);
     in.controls.deinit();
 }
 
@@ -64,12 +76,70 @@ fn modifiers(state: c_uint) c.GhosttyMods {
     return mods;
 }
 
+pub fn bindClipboard(in: *Input) void {
+    in.session.clipboard = .{ .ctx = in, .read = oscRead, .write = oscWrite };
+}
+
+fn oscWrite(ctx: *anyopaque, text: []const u8) void {
+    const in: *Input = @ptrCast(@alignCast(ctx));
+    if (in.osc_copy) |old| common.allocator.free(old);
+    in.osc_copy = common.allocator.dupe(u8, text) catch common.fatal("out of memory");
+    _ = c.XSetSelectionOwner(in.view.d, in.clipboard, in.view.win, c.CurrentTime);
+}
+
+fn oscRead(ctx: *anyopaque, st: bool) void {
+    const in: *Input = @ptrCast(@alignCast(ctx));
+    const owner = c.XGetSelectionOwner(in.view.d, in.clipboard);
+    if (owner == in.view.win) return in.session.clipboardReply(in.osc_copy orelse in.controls.copy, st);
+    if (owner == 0) return in.session.clipboardReply("", st);
+    if (in.osc_read != null) return;
+    in.osc_read = st;
+    _ = c.XConvertSelection(in.view.d, in.clipboard, in.utf8, in.osc_atom, in.view.win, c.CurrentTime);
+}
+
+// X11 owners can supply one property or stream INCR chunks, acknowledging
+// each chunk by deleting the property. Never forward a partial clipboard.
+fn oscProperty(in: *Input) void {
+    const st = in.osc_read orelse return;
+    const v = in.view;
+    var kind: c.Atom = 0;
+    var format: c_int = 0;
+    var n: c_ulong = 0;
+    var remaining: c_ulong = 0;
+    var ptr: [*c]u8 = null;
+    const rc = c.XGetWindowProperty(v.d, v.win, in.osc_atom, 0, Session.clipboard_limit / 4, 1, c.AnyPropertyType, &kind, &format, &n, &remaining, &ptr);
+    defer if (ptr != null) {
+        _ = c.XFree(ptr);
+    };
+    if (rc == c.Success and kind == in.incr and !in.incremental) {
+        in.incremental = true;
+        return;
+    }
+    if (rc == c.Success and kind == in.utf8 and format == 8 and remaining == 0 and n <= Session.clipboard_limit - in.received.items.len) {
+        if (n > 0) {
+            in.received.appendSlice(common.allocator, ptr[0..n]) catch common.fatal("out of memory");
+            if (in.incremental) return;
+        }
+        in.session.clipboardReply(in.received.items, st);
+    } else {
+        _ = c.XDeleteProperty(v.d, v.win, in.osc_atom);
+    }
+    in.received.clearAndFree(common.allocator);
+    in.osc_read = null;
+    in.incremental = false;
+}
+
 fn requestPaste(in: *Input, source: c.Atom, time: c.Time) void {
     _ = c.XConvertSelection(in.view.d, source, in.utf8, in.paste_atom, in.view.win, time);
 }
 
 fn paste(in: *Input, e: c.XSelectionEvent) void {
     const v = in.view;
+    if (e.requestor == v.win and e.property == in.osc_atom) return in.oscProperty();
+    if (e.property == 0 and e.selection == in.clipboard and in.osc_read != null) {
+        in.session.clipboardReply("", in.osc_read.?);
+        in.osc_read = null;
+    }
     if (e.property != in.paste_atom or e.requestor != v.win) return;
     var kind: c.Atom = 0;
     var format: c_int = 0;
@@ -102,8 +172,18 @@ fn selectionRequest(in: *Input, req: c.XSelectionRequestEvent) void {
         const types = [_]c.Atom{ in.targets, in.utf8 };
         _ = c.XChangeProperty(d, req.requestor, prop, c.XA_ATOM, 32, c.PropModeReplace, @ptrCast(&types), 2);
         ev.xselection.property = prop;
-    } else if (req.target == in.utf8 and in.controls.copy.len != 0) {
-        _ = c.XChangeProperty(d, req.requestor, prop, in.utf8, 8, c.PropModeReplace, in.controls.copy.ptr, @intCast(in.controls.copy.len));
+    } else if (req.target == in.utf8) {
+        const text = if (req.selection == in.clipboard) in.osc_copy orelse in.controls.copy else in.controls.copy;
+        // Split large properties into requests that fit the X server.
+        const limit: usize = @intCast((c.XMaxRequestSize(d) - 32) * 4);
+        var off: usize = 0;
+        while (true) {
+            const n = @min(limit, text.len - off);
+            const mode: c_int = if (off == 0) c.PropModeReplace else c.PropModeAppend;
+            _ = c.XChangeProperty(d, req.requestor, prop, in.utf8, 8, mode, text.ptr + off, @intCast(n));
+            off += n;
+            if (off == text.len) break;
+        }
         ev.xselection.property = prop;
     }
     _ = c.XSendEvent(d, req.requestor, 0, 0, &ev);
@@ -111,7 +191,9 @@ fn selectionRequest(in: *Input, req: c.XSelectionRequestEvent) void {
 
 fn copySelection(in: *Input, time: c.Time) void {
     const v = in.view;
-    if (!in.controls.copySelection() or in.controls.copy.len > (c.XMaxRequestSize(v.d) - 32) * 4) return;
+    if (!in.controls.copySelection()) return;
+    if (in.osc_copy) |old| common.allocator.free(old);
+    in.osc_copy = null;
     _ = c.XSetSelectionOwner(v.d, c.XA_PRIMARY, v.win, time);
     _ = c.XSetSelectionOwner(v.d, in.clipboard, v.win, time);
 }
@@ -194,6 +276,10 @@ fn pointer(in: *Input, ev: *const c.XEvent) void {
 pub fn handle(in: *Input, ev: *const c.XEvent) void {
     switch (ev.type) {
         c.KeyPress, c.KeyRelease => in.keyEvent(ev.xkey),
+        c.PropertyNotify => {
+            const evp = ev.xproperty;
+            if (in.incremental and evp.atom == in.osc_atom and evp.state == c.PropertyNewValue) in.oscProperty();
+        },
         c.SelectionRequest => in.selectionRequest(ev.xselectionrequest),
         c.SelectionNotify => in.paste(ev.xselection),
         c.ButtonPress, c.ButtonRelease, c.MotionNotify => in.pointer(ev),

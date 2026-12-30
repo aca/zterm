@@ -61,6 +61,20 @@ final class Terminal: NSView, NSWindowDelegate {
     func start(_ args: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) {
         geometry()
         master = zterm_start(args, Int32(size.width), Int32(size.height), Int32(metrics.cw), Int32(metrics.ch))
+        // Both callbacks run on the main thread during zterm_read().
+        zterm_clipboard_init(Unmanaged.passUnretained(pasteboard).toOpaque(), { ctx, st in
+            let board = Unmanaged<NSPasteboard>.fromOpaque(ctx!).takeUnretainedValue()
+            let text = board.string(forType: .string) ?? ""
+            guard text.utf8.count <= zterm_clipboard_limit() else { return }
+            Array(text.utf8).withUnsafeBufferPointer { bytes in
+                zterm_clipboard_reply(bytes.baseAddress, bytes.count, st)
+            }
+        }, { ctx, bytes, count in
+            let board = Unmanaged<NSPasteboard>.fromOpaque(ctx!).takeUnretainedValue()
+            let text = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+            board.clearContents()
+            board.setString(text, forType: .string)
+        })
         let read = DispatchSource.makeReadSource(fileDescriptor: master, queue: .main)
         read.setEventHandler { [weak self] in
             guard let self, self.master >= 0 else { return }

@@ -61,6 +61,7 @@ export fn main(argc: c_int, argv: [*:null]?[*:0]u8) c_int {
     var pty = Pty.spawn(s.grid, opts.command, c.XConnectionNumber(v.d));
     var in = Input.init(&s, &v);
     defer in.deinit();
+    in.bindClipboard();
     run(&v, &r, &s, &in, &pty, opts.fps);
     return pty.close();
 }

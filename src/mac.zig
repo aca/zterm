@@ -193,6 +193,33 @@ export fn zterm_key(code: u16, base: u32, flags: c_int, action: c_int, ptr: ?[*]
     controls.sendKey(keyFor(code, base), @intCast(action), modifiers(flags), base, text);
 }
 
+const ReadFn = *const fn (*anyopaque, bool) callconv(.c) void;
+const WriteFn = *const fn (*anyopaque, [*]const u8, usize) callconv(.c) void;
+var read_clipboard: ReadFn = undefined;
+var write_clipboard: WriteFn = undefined;
+
+fn oscRead(ctx: *anyopaque, st: bool) void {
+    read_clipboard(ctx, st);
+}
+
+fn oscWrite(ctx: *anyopaque, text: []const u8) void {
+    write_clipboard(ctx, text.ptr, text.len);
+}
+
+export fn zterm_clipboard_init(ctx: *anyopaque, read_fn: ReadFn, write_fn: WriteFn) void {
+    read_clipboard = read_fn;
+    write_clipboard = write_fn;
+    session.clipboard = .{ .ctx = ctx, .read = oscRead, .write = oscWrite };
+}
+
+export fn zterm_clipboard_limit() usize {
+    return Session.clipboard_limit;
+}
+
+export fn zterm_clipboard_reply(data: ?[*]const u8, len: usize, st: bool) void {
+    session.clipboardReply(if (data) |ptr| ptr[0..len] else "", st);
+}
+
 export fn zterm_paste(data: [*]u8, len: usize) void {
     controls.paste(data[0..len]);
 }

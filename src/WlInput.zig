@@ -104,7 +104,8 @@ fn keymap(data: Data, _: Keyboard, format: u32, fd: i32, len: u32) callconv(.c) 
     c.xkb_state_unref(in.state);
     in.state = state;
 }
-fn enter(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface, _: [*c]c.struct_wl_array) callconv(.c) void {
+fn enter(data: Data, _: Keyboard, serial: u32, _: ?*c.struct_wl_surface, _: [*c]c.struct_wl_array) callconv(.c) void {
+    from(data).clip.serial = serial;
     from(data).controls.focus(true);
 }
 fn leave(data: Data, _: Keyboard, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {
@@ -147,6 +148,7 @@ pub fn repeat(in: *Input, now: i64) i64 {
 }
 fn key(data: Data, _: Keyboard, serial: u32, _: u32, code: u32, state: u32) callconv(.c) void {
     const in = from(data);
+    in.clip.serial = serial;
     const kb = in.state orelse return;
     const down = state == c.WL_KEYBOARD_KEY_STATE_PRESSED;
     const scancode = code + 8;
@@ -241,6 +243,7 @@ fn click(data: Data, _: Pointer, serial: u32, _: u32, code: u32, state: u32) cal
     };
     const press = state == c.WL_POINTER_BUTTON_STATE_PRESSED;
     in.button = if (press) which else 0;
+    in.clip.serial = serial;
     in.pointerEvent(which, press, false, serial);
 }
 fn axis(data: Data, _: Pointer, _: u32, which: u32, delta: i32) callconv(.c) void {

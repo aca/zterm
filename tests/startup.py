@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-# Report horizontal scrolling (21) so tmux uses margins for side-by-side panes.
+# Report horizontal scrolling (21), colour (22) and clipboard access (52).
 ATTRIBUTES = """
 import os, sys, tty
 tty.setraw(0)
@@ -46,5 +46,5 @@ def check_startup(app):
         check("sh:")
         print("default shell, explicit tmux and sh fallback passed")
         subprocess.run([app, "--", sys.executable, "-c", ATTRIBUTES, str(log)], timeout=8, check=True)
-        assert log.read_bytes() == b"\033[?62;21;22c", log.read_bytes()
+        assert log.read_bytes() == b"\033[?62;21;22;52c", log.read_bytes()
         print("device attributes passed")

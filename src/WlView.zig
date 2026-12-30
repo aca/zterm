@@ -52,6 +52,7 @@ shm: ?*c.struct_wl_shm = null,
 seat: ?*c.struct_wl_seat = null,
 seat_id: ?u32 = null,
 clipboard: ?*c.struct_wl_data_device_manager = null,
+data_control: ?*c.struct_ext_data_control_manager_v1 = null,
 ime: ?*c.struct_zwp_text_input_manager_v3 = null,
 wm: ?*c.struct_xdg_wm_base = null,
 surface: Surface = null,
@@ -85,6 +86,7 @@ fn global(data: Data, registry: ?*c.struct_wl_registry, name: u32, interface: [*
         .{ &v.compositor, &c.wl_compositor_interface, 4, 6 },
         .{ &v.shm, &c.wl_shm_interface, 1, 1 },
         .{ &v.wm, &c.xdg_wm_base_interface, 1, 1 },
+        .{ &v.data_control, &c.ext_data_control_manager_v1_interface, 1, 1 },
         .{ &v.clipboard, &c.wl_data_device_manager_interface, 1, 1 },
         .{ &v.ime, &c.zwp_text_input_manager_v3_interface, 1, 1 },
     }) |binding| {
@@ -163,6 +165,7 @@ pub fn close(v: *View) void {
     c.wl_surface_destroy(v.surface);
     c.xdg_wm_base_destroy(v.wm);
     if (v.ime) |ime| c.zwp_text_input_manager_v3_destroy(ime);
+    if (v.data_control) |manager| c.ext_data_control_manager_v1_destroy(manager);
     if (v.clipboard) |clip| c.wl_data_device_manager_destroy(clip);
     c.wl_seat_destroy(v.seat);
     c.wl_shm_destroy(v.shm);

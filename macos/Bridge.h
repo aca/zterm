@@ -27,6 +27,10 @@ int zterm_flush(void);
 void zterm_resize(int width, int height, int cw, int ch);
 void zterm_preedit(const uint32_t *points, size_t len);
 void zterm_key(uint16_t code, uint32_t base, int mods, int action, const uint8_t *text, size_t len);
+size_t zterm_clipboard_limit(void);
+void zterm_clipboard_reply(const uint8_t *bytes, size_t len, bool st);
+void zterm_clipboard_init(void *ctx, void (*read_fn)(void *, bool),
+                          void (*write_fn)(void *, const uint8_t *, size_t));
 void zterm_paste(uint8_t *data, size_t len);
 const uint8_t *zterm_copy(size_t *length);
 void zterm_pointer(int x, int y, int button, int mods, bool motion, bool press);

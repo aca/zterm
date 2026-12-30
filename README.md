@@ -68,6 +68,12 @@ dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 - On Termux:X11, `Win+V` (Super+V) or `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
 - It starts with `TERM=xterm-256color` and `COLORTERM=truecolor`. Korean text uses the Fontconfig fallback font. If your system has no Korean font, install one in `~/.local/share/fonts/` and run ZTerm again. Support for complex text shaping and color emoji is limited.
 
+## Terminal clipboard access
+
+ZTerm allows programs to read and write the system clipboard with OSC 52 by default. This includes programs running over SSH. Only use this feature with hosts and programs you trust. Each transfer supports up to 4 MiB of text before Base64 encoding. Larger transfers are ignored. The keyboard paste limit is separate.
+
+For tmux, use `set -s set-clipboard on` and `set -s get-clipboard request` on versions that support it. ZTerm advertises clipboard support in its primary device attributes. On Wayland, ZTerm uses `ext-data-control-v1` for OSC 52 writes when available. Other compositors may require a recent keyboard or pointer event before accepting a write.
+
 ## Colors
 
 The default colors are designed for OLED screens. The background and ANSI black are pure black (`#000000`), so those pixels stay off. Text is a soft warm gray, and the ANSI accents sit halfway between [zenbones](https://github.com/zenbones-theme/zenbones.nvim) dark and its Seoul256 variant, seoulbones dark. Bright black and bright white are adjusted for legibility on black. The rest of the 256-color palette is standard. Programs can still set their own colors, including the background. The defaults are in `src/Theme.zig`.

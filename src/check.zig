@@ -144,6 +144,62 @@ fn testScrollback() void {
     _ = c.puts("scrollback disabled after 10000 lines and resize");
 }
 
+fn testClipboard() void {
+    const Clip = struct {
+        bytes: []const u8 = "",
+        writes: usize = 0,
+
+        fn set(ctx: *anyopaque, text: []const u8) void {
+            const clip: *@This() = @ptrCast(@alignCast(ctx));
+            common.allocator.free(clip.bytes);
+            clip.bytes = common.allocator.dupe(u8, text) catch unreachable;
+            clip.writes += 1;
+        }
+
+        fn get(ctx: *anyopaque, st: bool) void {
+            const clip: *@This() = @ptrCast(@alignCast(ctx));
+            session.clipboardReply(clip.bytes, st);
+        }
+    };
+    var clip: Clip = .{};
+    defer common.allocator.free(clip.bytes);
+    session.clipboard = .{ .ctx = &clip, .read = Clip.get, .write = Clip.set };
+    defer session.clipboard = null;
+    session.consumed(session.pending().len);
+    const prefix = "\x1b]52;c;";
+    const st = "\x1b\\";
+    const bel = "\x07";
+    const input = prefix ++ "SGk=" ++ bel ++ "\x1b]52;;?" ++ st;
+    for (input) |byte| session.output(&.{byte});
+    expect(std.mem.eql(u8, session.pending(), prefix ++ "SGk=" ++ st));
+    session.consumed(session.pending().len);
+    session.output(prefix ++ "?\x18" ++ prefix ++ "!!!!" ++ bel);
+    expect(session.pending().len == 0 and clip.writes == 1);
+
+    const limit = @import("Session.zig").clipboard_limit;
+    const raw = common.alloc(u8, limit + 1);
+    defer common.allocator.free(raw);
+    @memset(raw, 'x');
+    const enc = std.base64.standard.Encoder;
+    const encoded = common.alloc(u8, enc.calcSize(raw.len));
+    defer common.allocator.free(encoded);
+    for ([_]usize{ limit, limit + 1 }) |len| {
+        session.output(prefix);
+        session.output(enc.encode(encoded, raw[0..len]));
+        session.output(bel);
+        expect(clip.writes == 2 and clip.bytes.len == limit);
+    }
+    session.output(prefix ++ "?" ++ bel);
+    const result = session.pending();
+    expect(std.mem.startsWith(u8, result, prefix) and std.mem.endsWith(u8, result, bel));
+    expect(std.mem.eql(u8, result[prefix.len .. result.len - 1], enc.encode(encoded, raw[0..limit])));
+    session.consumed(result.len);
+    session.output(prefix ++ bel ++ prefix ++ "?" ++ bel);
+    expect(std.mem.eql(u8, session.pending(), prefix ++ bel));
+    session.consumed(session.pending().len);
+    _ = c.puts("OSC 52 reads, writes and 4 MiB limit passed");
+}
+
 fn testPriority() void {
     const now = @import("Session.zig").now();
     session.presented(now, 1);
@@ -228,6 +284,7 @@ export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
     testDamage();
     testTiles();
     testScrollback();
+    testClipboard();
     testPriority();
     if (argc == 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--bench")) bench();
     return 0;

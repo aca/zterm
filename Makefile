@@ -102,12 +102,13 @@ bench: build/check
 WL_DIR = build/wl-$(if $(filter 1,$(LOCAL_VT)),local,system)-$(OPT)
 WL_PKGS = wayland-client wayland-cursor xkbcommon fontconfig freetype2 $(filter libghostty-vt,$(PKGS))
 WL_XML := $(if $(filter wayland% zterm-wayland build/wl-%,$(MAKECMDGOALS)),$(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols))
-WL_PROTOCOLS = xdg-shell text-input
+WL_PROTOCOLS = xdg-shell text-input ext-data-control
 WL_OBJECTS = $(addprefix $(WL_DIR)/,$(addsuffix .o,$(WL_PROTOCOLS)))
 WL_HEADERS = $(WL_OBJECTS:.o=.h)
 
 $(WL_DIR)/xdg-shell.h $(WL_DIR)/xdg-shell.c: $(WL_XML)/stable/xdg-shell/xdg-shell.xml
 $(WL_DIR)/text-input.h $(WL_DIR)/text-input.c: $(WL_XML)/unstable/text-input/text-input-unstable-v3.xml
+$(WL_DIR)/ext-data-control.h $(WL_DIR)/ext-data-control.c: $(WL_XML)/staging/ext-data-control/ext-data-control-v1.xml
 $(WL_HEADERS):
 	@mkdir -p $(@D)
 	wayland-scanner client-header $< $@
