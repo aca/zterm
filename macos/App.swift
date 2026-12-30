@@ -2,6 +2,7 @@ import AppKit
 
 @main
 final class App: NSObject, NSApplicationDelegate {
+    private static let launchEnvironment = ProcessInfo.processInfo.environment
     private var window: NSWindow!
     private var terminal: Terminal!
 
@@ -13,7 +14,7 @@ final class App: NSObject, NSApplicationDelegate {
             return
         }
         // Finder launches don't normally inherit an interactive shell's PATH.
-        let env = ProcessInfo.processInfo.environment
+        let env = launchEnvironment
         let extra = [
             "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
             NSHomeDirectory() + "/.nix-profile/bin", "/etc/profiles/per-user/\(NSUserName())/bin",
@@ -56,6 +57,16 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) { terminal?.stop() }
 
+    @objc private func newWindow(_ sender: Any?) {
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.environment = Self.launchEnvironment
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
+        }
+    }
+
     private func makeMenus() {
         let menu = NSMenu()
         func group(_ title: String) -> NSMenu {
@@ -68,6 +79,8 @@ final class App: NSObject, NSApplicationDelegate {
         app.addItem(withTitle: "Hide ZTerm", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(
             withTitle: "Quit ZTerm", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = group("File")
+        file.addItem(withTitle: "New Window", action: #selector(newWindow(_:)), keyEquivalent: "n").target = self
         let edit = group("Edit")
         edit.addItem(withTitle: "Copy", action: #selector(Terminal.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(Terminal.paste(_:)), keyEquivalent: "v")

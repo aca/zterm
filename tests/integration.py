@@ -71,6 +71,29 @@ def font_shortcuts(directory, shortcut):
     return original
 
 
+def window_env(directory, **settings):
+    shell = directory / "window-shell"
+    shell.write_text(f'#!{shutil.which("sh")}\n'
+                     'test -t 0 && test -t 1 || exit 1\n'
+                     'echo "$PPID" >> "$WINDOW_LOG"\n')
+    shell.chmod(0o700)
+    return dict(os.environ, SHELL=str(shell), WINDOW_LOG=str(directory / "windows"), **settings)
+
+
+def new_window_shortcut(directory, app, shortcut):
+    log = directory / "received"
+    before = log.read_bytes()
+    windows = directory / "windows"
+    shortcut()
+    pids = wait_for(lambda: windows.exists() and windows.read_text(), "new shell did not start").splitlines()
+    assert len(pids) == 1, f"Super+N opened {len(pids)} windows"
+    pid = int(pids[0])
+    assert pid != app.pid
+    wait_for(lambda: not pathlib.Path(f"/proc/{pid}").exists(), "new window was not reaped")
+    assert app.poll() is None, "closing the new window closed the original"
+    assert log.read_bytes() == before, "Super+N reached the PTY"
+
+
 @contextlib.contextmanager
 def process(*args, **kw):
     proc = sp.Popen(args, **kw)
@@ -105,14 +128,16 @@ def has_color(win):
 
 
 def exercise(directory, shm):
-    env = dict(os.environ, ZTERM_SHM=shm)
+    env = window_env(directory, ZTERM_SHM=shm)
     log = directory / "received"
     with process("./zterm", sys.executable, __file__, "--child", str(directory), env=env) as app:
         win = window()
         wait_for(lambda: log.exists() and b"\033[1;6R" in log.read_bytes(), "DSR reply missing")
         wait_for(lambda: has_color(win), "background color missing")
         original = font_shortcuts(directory, lambda key: run("xdotool", "key", "ctrl+" + key))
-        run("xdotool", "key", "ctrl+b", "a", "Up", "Return", "BackSpace", "alt+x", "ctrl+space")
+        new_window_shortcut(directory, app, lambda: run(
+            "xdotool", "keydown", "super+n", "sleep", "0.4", "keyup", "n", "Super_L"))
+        run("xdotool", "key", "n", "ctrl+n", "ctrl+b", "a", "Up", "Return", "BackSpace", "alt+x", "ctrl+space")
         run("xdotool", "mousemove", "--window", win, "2", "2", "click", "1", "click", "4")
         run("xdotool", "windowsize", win, "560", "330")
         wait_for(lambda: grid(directory)[0] < original[0], "PTY resize missing")
@@ -138,7 +163,7 @@ def exercise(directory, shm):
         run("xdotool", "type", "--delay", "25", "한글")
         time.sleep(0.15)
         data = log.read_bytes()
-        assert b"\x02a\033OA\r\x7f\033x\x00" in data, data
+        assert b"n\x0e\x02a\033OA\r\x7f\033x\x00" in data, data
         assert b"\033[<0;1;1M\033[<0;1;1m" in data and b"\033[<64;1;1M" in data, data
         assert "한글".encode() in data, data
         assert app.poll() is None
@@ -186,7 +211,7 @@ def main():
     os.environ.pop("TMUX_PANE", None)
     os.environ["ZTERM_PX"] = "18"
     os.environ["ZTERM_FONT"] = "DejaVu Sans Mono"
-    with process("Xvfb", "-displayfd", "1", "-screen", "0", "960x540x24",
+    with process("Xvfb", "-displayfd", "1", "-screen", "0", "960x540x24", "-ardelay", "200",
                  "-nolisten", "tcp", "-noreset", stdout=sp.PIPE) as server:
         assert select.select([server.stdout], [], [], 8)[0], "Xvfb did not start"
         os.environ["DISPLAY"] = ":" + server.stdout.readline().strip().decode()

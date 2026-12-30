@@ -8,7 +8,8 @@ import sys
 import tempfile
 import time
 
-from integration import ROOT, font_shortcuts, grid, process, run, tmux_test, wait_for
+from integration import (ROOT, font_shortcuts, grid, new_window_shortcut, process, run,
+                         tmux_test, wait_for, window_env)
 from startup import check_startup
 
 APP = "./zterm-wayland"
@@ -41,18 +42,20 @@ def color_visible():
 def exercise(directory):
     log = directory / "received"
     child = ROOT / "tests" / "integration.py"
-    with process(APP, sys.executable, str(child), "--child", str(directory)) as app:
+    with process(APP, sys.executable, str(child), "--child", str(directory), env=window_env(directory)) as app:
         window()
         wait_for(lambda: log.exists() and b"\033[1;6R" in log.read_bytes(), "missing DSR reply")
         wait_for(color_visible, "incorrect wl_shm pixels")
         original = font_shortcuts(directory, lambda key: run(
             "wtype", "-s", "100", "-M", "ctrl", "-k", key, "-m", "ctrl"))
-        run("wtype", "-s", "100", "-M", "ctrl", "-k", "b", "-m", "ctrl", "a", "-k", "Up",
+        new_window_shortcut(directory, app, lambda: run(
+            "wtype", "-s", "100", "-M", "logo", "-k", "n", "-m", "logo"))
+        run("wtype", "-s", "100", "-k", "n", "-M", "ctrl", "-k", "n", "-k", "b", "-m", "ctrl", "a", "-k", "Up",
             "-k", "Return", "-k", "BackSpace", "-M", "alt", "-k", "x", "-m", "alt",
             "-M", "ctrl", "-k", "space", "-m", "ctrl", "한글")
         time.sleep(0.1)
         data = log.read_bytes()
-        assert b"\x02a\033OA\r\x7f\033x\x00" + "한글".encode() in data, data
+        assert b"n\x0e\x02a\033OA\r\x7f\033x\x00" + "한글".encode() in data, data
         run("swaymsg", "output HEADLESS-1 mode 560x330")
         wait_for(lambda: window()["rect"]["width"] == 560, "resize missing")
         wait_for(lambda: grid(directory)[0] < original[0], "PTY resize missing")

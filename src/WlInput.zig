@@ -165,7 +165,15 @@ fn send(in: *Input, code: u32, action: c.GhosttyKeyAction, serial: u32) void {
     var base = if (count > 0) syms[0] else sym;
     if (sym >= c.XKB_KEY_KP_0 and sym <= c.XKB_KEY_KP_9) base = sym;
     const pressed = action != c.GHOSTTY_KEY_ACTION_RELEASE;
-    if (in.shortcuts.fontSize(base, in.mods, pressed, &in.view.px)) return;
+    switch (in.shortcuts.handle(base, in.mods, pressed, &in.view.px)) {
+        .new_window => {
+            in.next = disabled;
+            if (action == c.GHOSTTY_KEY_ACTION_PRESS) @import("Pty.zig").newWindow();
+            return;
+        },
+        .consumed => return,
+        .pass => {},
+    }
     const shortcut = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT;
     const copy = in.mods & shortcut == shortcut and base == c.XKB_KEY_c;
     const paste = in.shortcuts.paste(base, in.mods, pressed) or

@@ -5,7 +5,7 @@ const Session = @import("Session.zig");
 const Renderer = @import("Renderer.zig");
 const Pty = @import("Pty.zig");
 
-fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: Pty, fps: u32) void {
+fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: *Pty, fps: u32) void {
     const display_fd = c.XConnectionNumber(v.d);
     while (true) {
         for (0..256) |_| {
@@ -58,9 +58,9 @@ export fn main(argc: c_int, argv: [*:null]?[*:0]u8) c_int {
     var s: Session = .{};
     s.init(&r);
     defer s.deinit();
-    const pty = Pty.spawn(s.grid, opts.command, c.XConnectionNumber(v.d));
+    var pty = Pty.spawn(s.grid, opts.command, c.XConnectionNumber(v.d));
     var in = Input.init(&s, &v);
     defer in.deinit();
-    run(&v, &r, &s, &in, pty, opts.fps);
+    run(&v, &r, &s, &in, &pty, opts.fps);
     return pty.close();
 }

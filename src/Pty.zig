@@ -9,6 +9,7 @@ const mac = @hasDecl(c, "ZTERM_MAC");
 
 fd: c_int,
 pid: c.pid_t,
+status: ?c_int = null,
 var wakeup: [2]c_int = undefined;
 
 pub fn childFd() c_int {
@@ -20,6 +21,36 @@ fn onChild(_: c_int) callconv(.c) void {
     const saved = err.*;
     _ = c.write(wakeup[1], "!", 1);
     err.* = saved;
+}
+
+// Each window owns its own PTY. Launch the same binary without replaying
+// the original command, even if zterm was started outside PATH.
+pub fn newWindow() void {
+    const pid = c.fork();
+    if (pid < 0) return c.perror("zterm: fork");
+    if (pid != 0) return;
+    _ = c.signal(c.SIGPIPE, null);
+    _ = c.setsid();
+    _ = c.execl("/proc/self/exe", "zterm", @as(?[*:0]const u8, null));
+    c.perror("zterm: new window");
+    c._exit(127);
+}
+
+// SIGCHLD also fires when another window exits. Reap all pending children
+// but only end this session when its own PTY child has exited.
+pub fn childExited(p: *Pty) bool {
+    var buf: [128]u8 = undefined;
+    while (c.read(wakeup[0], &buf, buf.len) > 0) {}
+    while (true) {
+        var status: c_int = 0;
+        const pid = c.waitpid(-1, &status, c.WNOHANG);
+        if (pid < 0 and std.c._errno().* == c.EINTR) continue;
+        if (pid <= 0) return false;
+        if (pid == p.pid) {
+            p.status = status;
+            return true;
+        }
+    }
 }
 
 fn nonblock(fd: c_int) void {
@@ -86,8 +117,8 @@ pub fn resize(p: Pty, grid: c.GhosttySizeReportSize) void {
 
 pub fn close(p: Pty) c_int {
     _ = c.close(p.fd);
-    var status: c_int = 0;
-    const result = c.waitpid(p.pid, &status, c.WNOHANG);
+    var status: c_int = p.status orelse 0;
+    const result = if (p.status != null) p.pid else c.waitpid(p.pid, &status, c.WNOHANG);
     if (result == 0) _ = c.kill(p.pid, c.SIGHUP);
     _ = c.signal(c.SIGCHLD, null);
     for (wakeup) |fd| _ = c.close(fd);
@@ -148,7 +179,7 @@ pub fn read(p: Pty, s: *Session) bool {
     }
 }
 
-pub fn wait(p: Pty, s: *Session, display_fd: c_int, timeout: c_int) enum { ready, output, quit } {
+pub fn wait(p: *Pty, s: *Session, display_fd: c_int, timeout: c_int) enum { ready, output, quit } {
     var fds = [_]c.struct_pollfd{
         .{ .fd = display_fd, .events = c.POLLIN },
         .{ .fd = p.fd, .events = if (s.pending().len == 0) c.POLLIN else c.POLLIN | c.POLLOUT },
@@ -158,7 +189,8 @@ pub fn wait(p: Pty, s: *Session, display_fd: c_int, timeout: c_int) enum { ready
         if (std.c._errno().* == c.EINTR) return .ready;
         fatal("poll failed");
     }
-    if (fds[0].revents & (c.POLLHUP | c.POLLERR | c.POLLNVAL) != 0 or fds[2].revents != 0) return .quit;
+    if (fds[0].revents & (c.POLLHUP | c.POLLERR | c.POLLNVAL) != 0) return .quit;
+    if (fds[2].revents != 0 and p.childExited()) return .quit;
     if (fds[1].revents & (c.POLLIN | c.POLLHUP | c.POLLERR) != 0)
         return if (p.read(s)) .output else .quit;
     return .ready;

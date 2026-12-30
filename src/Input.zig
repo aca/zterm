@@ -10,6 +10,7 @@ session: *Session,
 view: *View,
 controls: Controls,
 shortcuts: Keys.Shortcuts = .{},
+n_release: ?c.Time = null,
 im: c.XIM = null,
 ic: c.XIC = null,
 clipboard: c.Atom = 0,
@@ -121,7 +122,17 @@ fn keyEvent(in: *Input, ev: c.XKeyEvent) void {
     var base = c.XLookupKeysym(&event, 0);
     const state = event.state;
     const mods = modifiers(state);
-    if (in.shortcuts.fontSize(base, mods, pressed, &in.view.px)) return;
+    // X11 repeats arrive as matching release/press timestamps, even when
+    // the original press went to a different window.
+    if (!pressed and base == c.XK_n) in.n_release = event.time;
+    switch (in.shortcuts.handle(base, mods, pressed, &in.view.px)) {
+        .new_window => {
+            if (in.n_release != event.time) @import("Pty.zig").newWindow();
+            return;
+        },
+        .consumed => return,
+        .pass => {},
+    }
     if (in.shortcuts.paste(base, mods, pressed)) {
         if (pressed) in.requestPaste(in.clipboard, event.time);
         return;

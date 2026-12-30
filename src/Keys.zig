@@ -10,6 +10,7 @@ fn symFor(comptime name: []const u8) u32 {
 pub const Shortcuts = struct {
     minus: bool = false,
     equal: bool = false,
+    n: bool = false,
     v: bool = false,
 
     const mask = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT | c.GHOSTTY_MODS_ALT | c.GHOSTTY_MODS_SUPER;
@@ -25,23 +26,30 @@ pub const Shortcuts = struct {
         return keys.v;
     }
 
-    pub fn fontSize(keys: *Shortcuts, sym: c_ulong, mods: c.GhosttyMods, pressed: bool, px: *u32) bool {
+    pub fn handle(keys: *Shortcuts, sym: c_ulong, mods: c.GhosttyMods, pressed: bool, px: *u32) enum { pass, consumed, new_window } {
         const held = switch (sym) {
             symFor("minus") => &keys.minus,
             symFor("equal") => &keys.equal,
-            else => return false,
+            symFor("n") => &keys.n,
+            else => return .pass,
         };
         if (!pressed) {
             defer held.* = false;
-            return held.*;
+            return if (held.*) .consumed else .pass;
+        }
+        if (sym == symFor("n")) {
+            if (keys.n) return .consumed;
+            if (mods & mask != c.GHOSTTY_MODS_SUPER) return .pass;
+            keys.n = true;
+            return .new_window;
         }
         held.* = mods & mask == c.GHOSTTY_MODS_CTRL;
-        if (!held.*) return false;
+        if (!held.*) return .pass;
         px.* = if (sym == symFor("minus"))
             @max(options.min_font_size, px.* - 1)
         else
             @min(options.max_font_size, px.* + 1);
-        return true;
+        return .consumed;
     }
 };
 

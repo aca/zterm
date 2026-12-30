@@ -1,6 +1,6 @@
 # zterm
 
-A single-window terminal that starts your default shell. It is made for tmux users, so it leaves out tabs, splits, and scrollback. Installing tmux is optional.
+A terminal that starts your default shell in each window. It is made for tmux users, so it leaves out tabs, splits, and scrollback. Installing tmux is optional.
 
 All three platforms share a Zig core and libghostty-vt. Android (on Termux:X11) and Linux PCs (on native Wayland) render with FreeType and the CPU. Each system handles final screen composition. macOS uses AppKit and Metal.
 
@@ -60,6 +60,7 @@ DISPLAY=:1 zterm tmux
 dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 ```
 
+- Press `⌘N` on macOS or `Super+N` (Win+N) on Wayland and X11 to open a new window with your default shell. Each window runs in its own process. If your window manager reserves `Super+N`, change that binding to let ZTerm receive it.
 - Press `Ctrl+-` to decrease the font size or `Ctrl+=` to increase it by one step (8–64). The window stays the same size. New windows start at the size set by `ZTERM_PX`.
 - In tmux with the default key bindings, press `Ctrl+b` then `[` to view history, and `q` to leave it. `Ctrl+b` then `d` detaches and returns you to the shell. If you passed tmux as an argument to ZTerm, detaching closes the window.
 - Clicks, drags, and wheel events are passed to programs that enable mouse reporting. To use this in tmux, run `tmux set -g mouse on`.

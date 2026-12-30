@@ -8,7 +8,7 @@ const Session = @import("Session.zig");
 const Renderer = @import("Renderer.zig");
 const Pty = @import("Pty.zig");
 
-fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: Pty, fps: u32) void {
+fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: *Pty, fps: u32) void {
     const display_fd = c.wl_display_get_fd(v.display);
     const clip = &in.clip;
     while (true) {
@@ -58,7 +58,8 @@ fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: Pty, fps: u32) void
             if (result < 0 and err != c.EINTR) common.fatal("poll failed");
             if (result <= 0) continue;
         }
-        if (fds[2].revents != 0 or fds[0].revents & (c.POLLHUP | c.POLLERR | c.POLLNVAL) != 0) return;
+        if (fds[0].revents & (c.POLLHUP | c.POLLERR | c.POLLNVAL) != 0) return;
+        if (fds[2].revents != 0 and pty.childExited()) return;
         if (fds[3].revents != 0) clip.read();
         if (fds[4].revents != 0) clip.write();
         if (fds[0].revents & c.POLLIN != 0) {
@@ -78,11 +79,11 @@ export fn main(argc: c_int, argv: [*:null]?[*:0]u8) c_int {
     var s: Session = .{};
     s.init(&r);
     defer s.deinit();
-    const pty = Pty.spawn(s.grid, opts.command, c.wl_display_get_fd(v.display));
+    var pty = Pty.spawn(s.grid, opts.command, c.wl_display_get_fd(v.display));
     _ = c.signal(c.SIGPIPE, c.SIG_IGN);
     var in: Input = .{};
     in.init(&v, &r, &s);
     defer in.deinit();
-    run(&v, &r, &s, &in, pty, opts.fps);
+    run(&v, &r, &s, &in, &pty, opts.fps);
     return pty.close();
 }
