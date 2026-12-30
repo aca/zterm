@@ -4,7 +4,8 @@ MAC_CPU := $(if $(filter arm64,$(MAC_ARCH)),aarch64,x86_64)
 MAC_OUT = build/mac-$(OPT)
 MAC_APP = $(if $(filter fast,$(OPT)),dist,$(MAC_OUT))/ZTerm.app
 MAC_BIN = $(MAC_APP)/Contents/MacOS/ZTerm
-MAC_LIB = build/vt/lib/libghostty-vt.a
+MAC_VT ?= build/vt
+MAC_LIB = $(MAC_VT)/lib/libghostty-vt.a
 MAC_SWIFT = $(filter-out macos/App.swift,$(wildcard macos/*.swift))
 MAC_ZIG = -target $(MAC_CPU)-macos.14.0 -O $(OPT)
 SWIFTC ?= /usr/bin/swiftc
@@ -15,7 +16,7 @@ mac: $(MAC_BIN)
 
 $(MAC_OUT)/c.zig: src/imports.h macos/Bridge.h $(MAC_LIB) macos/Makefile
 	@mkdir -p $(MAC_OUT)
-	$(ZIG) translate-c -lc -DZTERM_MAC=1 -Ibuild/vt/include $< > $@.tmp
+	$(ZIG) translate-c -lc -DZTERM_MAC=1 -I$(MAC_VT)/include $< > $@.tmp
 	mv $@.tmp $@
 
 $(MAC_OUT)/mac.o: src/mac.zig $(MODULES) $(MAC_OUT)/c.zig macos/Makefile

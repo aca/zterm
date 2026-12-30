@@ -109,6 +109,18 @@ DISPLAY=:1 ZTERM_FPS=30 ZTERM_PX=22 zterm
 
 ## Building from source
 
+### Nix
+
+With flakes enabled, run these commands from the checkout on Linux Wayland (x86_64 or ARM64) or Apple Silicon macOS. Nix supplies Zig and libghostty-vt. On macOS, install Xcode Command Line Tools for Swift and code signing.
+
+```sh
+nix build       # result/bin/zterm
+nix run .       # launch ZTerm
+nix develop     # enter the build environment
+```
+
+On macOS the app is also available at `result/Applications/ZTerm.app`. Inside `nix develop`, use `make mac` or `make wayland` to rebuild after editing the source.
+
 ### macOS
 
 Uses Zig 0.17.1, Xcode Command Line Tools, and an adjacent `../ghostty` source tree. For a different path, set `GHOSTTY=/path/to/ghostty`. The tested Ghostty revision is `277bf810a`.
