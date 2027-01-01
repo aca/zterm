@@ -1,4 +1,5 @@
 """Exercise an isolated X server, a real PTY, and an isolated tmux server."""
+import base64
 import contextlib
 import os
 import pathlib
@@ -11,10 +12,12 @@ import sys
 import tempfile
 import time
 import tty
+import zlib
 
 from startup import check_startup
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+LINK = b"https://example.invalid/a;b?x=$HOME&y=2#section"
 
 
 def child(directory):
@@ -31,8 +34,11 @@ def child(directory):
 
     signal.signal(signal.SIGWINCH, report_size)
     report_size()
-    os.write(1, b"\033[?25l\033[2J\033[H\033[48;2;33;66;99mhello\033[0m"
-                b"\033[6n\033[?1h\033[?2004h\033[?1002h\033[?1006h")
+    os.write(1, b"\033[?25l\033[2J\033[H\033[48;2;33;66;99m\033]8;id=test;" + LINK +
+                b"\033\\hello\033]8;;\033\\\033[0m"
+                b"\033[6n\033[?1h\033[?2004h\033[?1002h\033[?1006h"
+                b"\033]8;;file:///tmp/blocked\007X\033]8;;\007"
+                b"\033]8;;http://example.invalid/\007" + "한".encode() + b"\033]8;;\007")
     with open("received", "wb", buffering=0) as out:
         while True:
             data = os.read(0, 8192)
@@ -128,7 +134,13 @@ def has_color(win):
 
 
 def exercise(directory, shm):
-    env = window_env(directory, ZTERM_SHM=shm)
+    opened = directory / "opened"
+    opener = directory / "xdg-open"
+    opener.write_text(f'#!{shutil.which("sh")}\n'
+                      'printf "%s\\n" "$@" >> "$OPEN_LOG"\n')
+    opener.chmod(0o700)
+    env = window_env(directory, ZTERM_SHM=shm, OPEN_LOG=str(opened),
+                     PATH=str(directory) + os.pathsep + os.environ["PATH"])
     log = directory / "received"
     with process("./zterm", sys.executable, __file__, "--child", str(directory), env=env) as app:
         win = window()
@@ -144,8 +156,20 @@ def exercise(directory, shm):
         cols, rows = grid(directory)
         assert cols > 5 and rows > 2, (cols, rows)
         wait_for(lambda: has_color(win), "window failed to redraw after resize")
-        # Shift bypasses application mouse reporting for local X selections.
         cw = 560 // cols
+        before = log.read_bytes()
+        run("xdotool", "keydown", "Control_L", "mousemove", "--window", win, "1", "1",
+            "mousedown", "1", "mousemove", "--window", win, str(2 * cw), "1", "mouseup", "1",
+            "click", "1", "mousemove", "--window", win, str(7 * cw + 1), "1", "click", "1",
+            "keyup", "Control_L")
+        urls = [LINK, b"http://example.invalid/"]
+        wait_for(lambda: opened.exists() and opened.read_bytes().splitlines() == urls, "OSC 8 open failed")
+        assert log.read_bytes() == before, "link click reached the PTY"
+        run("xdotool", "keydown", "Control_L", "mousemove", "--window", win, str(5 * cw + 1), "1",
+            "click", "1", "keyup", "Control_L")
+        wait_for(lambda: b"\033[<16;6;1M\033[<16;6;1m" in log.read_bytes(), "blocked URI stole click")
+        assert opened.read_bytes().splitlines() == urls
+        # Shift bypasses application mouse reporting for local X selections.
         run("xdotool", "keydown", "Shift_L", "mousemove", "--window", win, "1", "1",
             "mousedown", "1", "mousemove", "--window", win, str(4 * cw + 1), "1",
             "mouseup", "1", "keyup", "Shift_L")
@@ -168,6 +192,78 @@ def exercise(directory, shm):
         assert "한글".encode() in data, data
         assert app.poll() is None
         print(f"X11/PTY checks passed (ZTERM_SHM={shm}, resized grid {cols}×{rows})")
+
+
+def image_paste_child(root):
+    # User-initiated paste in mode 5522 sends an event and a one-use
+    # password. Simulate a TUI choosing PNG without using the OS clipboard.
+    tty.setraw(0)
+    st = b"\033\\"
+    osc = b"\033]5522;type=read"
+
+    def reply():
+        data = bytearray()
+        while not data.endswith(st) or b"status=DONE" not in data[-128:]:
+            chunk = os.read(0, 65536)
+            assert chunk
+            data.extend(chunk)
+        return data.split(st)[:-1]
+
+    os.write(1, b"\033[?5522h")
+    (root / "ready").touch()
+    event = reply()
+    password = event[0].split(b":pw=")[1]
+    assert b"image/png" in base64.b64decode(event[1].split(b";")[-1])
+    os.write(1, osc + b":name=dGVzdA==:pw=" + password + b";aW1hZ2UvcG5n" + st)
+    packets = reply()
+    image = b"".join(base64.b64decode(p.split(b";")[-1], validate=True) for p in packets[1:-1])
+    (root / "pasted.png").write_bytes(image)
+
+
+def clipboard_images(binary, wayland=False):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    # A real PNG larger than a pipe and an X11 selection chunk.
+    rows = b"".join(b"\0" + os.urandom(1024 * 3) for _ in range(384))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1024, 384, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    if wayland:
+        put = ["wl-copy", "--foreground", "--type", "image/png"]
+        get = ["wl-paste", "--no-newline", "--type", "image/png"]
+    else:
+        put = ["xclip", "-quiet", "-selection", "clipboard", "-target", "image/png", "-in"]
+        get = ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        src = root / "source.png"
+        dst = root / "received.png"
+        src.write_bytes(png)
+        env = dict(os.environ, ZTERM_OSC5522_READ="1")
+        with src.open("rb") as f, process(*put, stdin=f, stderr=sp.DEVNULL):
+            wait_for(lambda: sp.run(get, timeout=5, capture_output=True).stdout == png, "external PNG unavailable")
+            with process(binary, sys.executable, __file__, "--paste-image", tmp,
+                         env=dict(env, ZTERM_OSC5522_READ="0")) as app:
+                wait_for(lambda: (root / "ready").exists(), "paste client did not start")
+                if wayland:
+                    run("wtype", "-s", "150", "-M", "ctrl", "-M", "shift", "-k", "v",
+                        "-m", "shift", "-m", "ctrl")
+                else:
+                    window()
+                    run("xdotool", "key", "ctrl+shift+v")
+                assert app.wait(timeout=8) == 0
+                assert (root / "pasted.png").read_bytes() == png
+                print("OSC 5522 user-initiated PNG paste passed")
+            if not shutil.which("kitten"):
+                return
+            sp.run([binary, "kitten", "clipboard", "-g", str(dst)], env=env, timeout=10, check=True)
+            assert dst.read_bytes() == png, "OSC 5522 read changed the PNG"
+        # Keep the window alive while a separate native client reads its selection.
+        with process(binary, "sh", "-c", 'kitten clipboard "$1" && touch "$2"; sleep 10',
+                     "sh", str(src), str(root / "written"), env=env):
+            wait_for(lambda: (root / "written").exists(), "kitten clipboard write failed")
+            assert run(*get) == png, "OSC 5522 write changed the PNG"
+        print("OSC 5522 kitten and native PNG clipboard round trip passed")
 
 
 def x11_prefix(key):
@@ -216,6 +312,7 @@ def main():
         assert select.select([server.stdout], [], [], 8)[0], "Xvfb did not start"
         os.environ["DISPLAY"] = ":" + server.stdout.readline().strip().decode()
         check_startup("./zterm")
+        clipboard_images("./zterm")
         for shm in ["0", "1"]:
             with tempfile.TemporaryDirectory() as directory:
                 exercise(pathlib.Path(directory), shm)
@@ -227,5 +324,7 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--child":
         child(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--paste-image":
+        image_paste_child(pathlib.Path(sys.argv[2]))
     else:
         main()

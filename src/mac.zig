@@ -195,17 +195,20 @@ export fn zterm_key(code: u16, base: u32, flags: c_int, action: c_int, ptr: ?[*]
     controls.sendKey(keyFor(code, base), @intCast(action), modifiers(flags), base, text);
 }
 
-const ReadFn = *const fn (*anyopaque, bool) callconv(.c) void;
-const WriteFn = *const fn (*anyopaque, [*]const u8, usize) callconv(.c) void;
+const Clip = @import("Clipboard.zig");
+const ReadFn = *const fn (*anyopaque, *const Clip.Read, bool, bool) callconv(.c) void;
+const WriteFn = *const fn (*anyopaque, ?[*]const u8, usize, ?[*]const u8, usize) callconv(.c) bool;
 var read_clipboard: ReadFn = undefined;
 var write_clipboard: WriteFn = undefined;
 
-fn oscRead(ctx: *anyopaque, st: bool) void {
-    read_clipboard(ctx, st);
+fn oscRead(ctx: *anyopaque, request: Clip.Read) void {
+    read_clipboard(ctx, &request, request.text, request.image);
 }
 
-fn oscWrite(ctx: *anyopaque, text: []const u8) void {
-    write_clipboard(ctx, text.ptr, text.len);
+fn oscWrite(ctx: *anyopaque, data: Clip.Content) bool {
+    const text = data.text orelse "";
+    const image = data.image orelse "";
+    return write_clipboard(ctx, if (data.text != null) text.ptr else null, text.len, if (data.image != null) image.ptr else null, image.len);
 }
 
 export fn zterm_clipboard_init(ctx: *anyopaque, read_fn: ReadFn, write_fn: WriteFn) void {
@@ -214,12 +217,15 @@ export fn zterm_clipboard_init(ctx: *anyopaque, read_fn: ReadFn, write_fn: Write
     session.clipboard = .{ .ctx = ctx, .read = oscRead, .write = oscWrite };
 }
 
-export fn zterm_clipboard_limit() usize {
-    return Session.clipboard_limit;
+export fn zterm_paste_event() bool {
+    return session.pasteEvent();
 }
 
-export fn zterm_clipboard_reply(data: ?[*]const u8, len: usize, st: bool) void {
-    session.clipboardReply(if (data) |ptr| ptr[0..len] else "", st);
+export fn zterm_clipboard_reply(request: *const Clip.Read, has_text: bool, text: ?[*]const u8, text_len: usize, has_png: bool, png: ?[*]const u8, png_len: usize) void {
+    var data: Clip.Content = .{};
+    if (has_text) data.text = if (text) |ptr| ptr[0..text_len] else "";
+    if (has_png) data.image = if (png) |ptr| ptr[0..png_len] else "";
+    request.finish(&session, data);
 }
 
 export fn zterm_paste(data: [*]u8, len: usize) void {
@@ -233,13 +239,7 @@ export fn zterm_copy(length: *usize) ?[*]const u8 {
 }
 
 export fn zterm_pointer(px: c_int, py: c_int, button: c_int, flags: c_int, motion: bool, press: bool) void {
-    const x: u32 = @intCast(@min(grid.cols * grid.font.cw - 1, @max(0, px)));
-    const y: u32 = @intCast(@min(grid.rows * grid.font.ch - 1, @max(0, py)));
-    if (!controls.tracking() or flags & 1 != 0 or controls.anchor != null) {
-        if (button == 1) controls.select(y / grid.font.ch * grid.cols + x / grid.font.cw, press, motion);
-    } else {
-        controls.pointer(x, y, @intCast(button), modifiers(flags), motion, press);
-    }
+    _ = controls.pointer(px, py, @intCast(button), modifiers(flags), motion, press);
 }
 
 export fn zterm_mouse_motion() bool {

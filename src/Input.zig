@@ -1,6 +1,7 @@
 //! X11 input, UTF-8 selections and Ghostty's terminal-aware encoders.
 const std = @import("std");
 const common = @import("common.zig");
+const Clip = @import("Clipboard.zig");
 const Controls = @import("Controls.zig");
 const Keys = @import("Keys.zig");
 const c = @import("c");
@@ -21,8 +22,12 @@ utf8: c.Atom = 0,
 paste_atom: c.Atom = 0,
 osc_atom: c.Atom = 0,
 incr: c.Atom = 0,
-osc_copy: ?[]u8 = null,
-osc_read: ?bool = null,
+png: c.Atom = 0,
+osc_copy: ?Clip.Content = null,
+osc_read: ?Clip.Read = null,
+osc_target: c.Atom = 0,
+osc_owner: c.Window = 0,
+result: Clip.Content = .{},
 incremental: bool = false,
 received: std.ArrayList(u8) = .empty,
 
@@ -35,7 +40,8 @@ pub fn init(s: *Session, v: *View) Input {
         .clipboard = c.XInternAtom(d, "CLIPBOARD", 0),
         .targets = c.XInternAtom(d, "TARGETS", 0),
         .utf8 = c.XInternAtom(d, "UTF8_STRING", 0),
-        .osc_atom = c.XInternAtom(d, "ZTERM_OSC52", 0),
+        .osc_atom = c.XInternAtom(d, "ZTERM_OSC", 0),
+        .png = c.XInternAtom(d, Clip.png, 0),
         .incr = c.XInternAtom(d, "INCR", 0),
         .paste_atom = c.XInternAtom(d, "ZTERM_PASTE", 0),
     };
@@ -60,7 +66,8 @@ pub fn init(s: *Session, v: *View) Input {
 pub fn deinit(in: *Input) void {
     if (in.ic != null) c.XDestroyIC(in.ic);
     if (in.im != null) _ = c.XCloseIM(in.im);
-    if (in.osc_copy) |text| common.allocator.free(text);
+    if (in.osc_copy) |*data| data.deinit();
+    in.result.deinit();
     in.received.deinit(common.allocator);
     in.controls.deinit();
 }
@@ -80,34 +87,65 @@ pub fn bindClipboard(in: *Input) void {
     in.session.clipboard = .{ .ctx = in, .read = oscRead, .write = oscWrite };
 }
 
-fn oscWrite(ctx: *anyopaque, text: []const u8) void {
+fn oscWrite(ctx: *anyopaque, data: Clip.Content) bool {
     const in: *Input = @ptrCast(@alignCast(ctx));
-    if (in.osc_copy) |old| common.allocator.free(old);
-    in.osc_copy = common.allocator.dupe(u8, text) catch common.fatal("out of memory");
+    if (in.osc_copy) |*old| old.deinit();
+    in.osc_copy = data.clone();
     _ = c.XSetSelectionOwner(in.view.d, in.clipboard, in.view.win, c.CurrentTime);
+    return c.XGetSelectionOwner(in.view.d, in.clipboard) == in.view.win;
 }
 
-fn oscRead(ctx: *anyopaque, st: bool) void {
+fn contents(in: *Input) Clip.Content {
+    return in.osc_copy orelse .{ .text = in.controls.copy };
+}
+
+fn oscRead(ctx: *anyopaque, request: Clip.Read) void {
     const in: *Input = @ptrCast(@alignCast(ctx));
-    const owner = c.XGetSelectionOwner(in.view.d, in.clipboard);
-    if (owner == in.view.win) return in.session.clipboardReply(in.osc_copy orelse in.controls.copy, st);
-    if (owner == 0) return in.session.clipboardReply("", st);
-    if (in.osc_read != null) return;
-    in.osc_read = st;
-    _ = c.XConvertSelection(in.view.d, in.clipboard, in.utf8, in.osc_atom, in.view.win, c.CurrentTime);
+    if (in.osc_read != null) return request.status(in.session, "EBUSY");
+    in.osc_owner = c.XGetSelectionOwner(in.view.d, in.clipboard);
+    if (in.osc_owner == in.view.win) return request.finish(in.session, in.contents());
+    if (in.osc_owner == 0) return request.finish(in.session, .{});
+    in.osc_read = request;
+    in.nextTarget(false);
+}
+
+fn nextTarget(in: *Input, failed: bool) void {
+    const request = in.osc_read orelse return;
+    const prev = in.osc_target;
+    in.incremental = false;
+    in.received.clearAndFree(common.allocator);
+    if (!failed and c.XGetSelectionOwner(in.view.d, in.clipboard) == in.osc_owner) {
+        in.osc_target = if (prev == 0 and request.list)
+            in.targets
+        else if (request.text and (prev == 0 or prev == in.targets))
+            in.utf8
+        else if (request.image and prev != in.png)
+            in.png
+        else
+            0;
+        if (in.osc_target != 0) {
+            _ = c.XConvertSelection(in.view.d, in.clipboard, in.osc_target, in.osc_atom, in.view.win, c.CurrentTime);
+            return;
+        }
+        request.finish(in.session, in.result);
+    } else request.status(in.session, "EIO");
+    in.result.deinit();
+    in.osc_read = null;
+    in.osc_target = 0;
 }
 
 // X11 owners can supply one property or stream INCR chunks, acknowledging
 // each chunk by deleting the property. Never forward a partial clipboard.
 fn oscProperty(in: *Input) void {
-    const st = in.osc_read orelse return;
+    if (in.osc_read == null) return;
     const v = in.view;
     var kind: c.Atom = 0;
     var format: c_int = 0;
     var n: c_ulong = 0;
     var remaining: c_ulong = 0;
     var ptr: [*c]u8 = null;
-    const rc = c.XGetWindowProperty(v.d, v.win, in.osc_atom, 0, Session.clipboard_limit / 4, 1, c.AnyPropertyType, &kind, &format, &n, &remaining, &ptr);
+    const limit: usize = if (in.osc_target == in.png) Clip.limit else Session.clipboard_limit;
+    const rc = c.XGetWindowProperty(v.d, v.win, in.osc_atom, 0, @intCast(limit / 4), 1, c.AnyPropertyType, &kind, &format, &n, &remaining, &ptr);
     defer if (ptr != null) {
         _ = c.XFree(ptr);
     };
@@ -115,31 +153,38 @@ fn oscProperty(in: *Input) void {
         in.incremental = true;
         return;
     }
-    if (rc == c.Success and kind == in.utf8 and format == 8 and remaining == 0 and n <= Session.clipboard_limit - in.received.items.len) {
-        if (n > 0) {
-            in.received.appendSlice(common.allocator, ptr[0..n]) catch common.fatal("out of memory");
-            if (in.incremental) return;
+    if (rc == c.Success and kind == c.XA_ATOM and format == 32 and in.osc_target == in.targets and remaining == 0) {
+        const atoms: [*]const c.Atom = @ptrCast(@alignCast(ptr));
+        for (atoms[0..n]) |atom| {
+            if (atom == in.utf8) in.result.text = "";
+            if (atom == in.png) in.result.image = "";
         }
-        in.session.clipboardReply(in.received.items, st);
-    } else {
-        _ = c.XDeleteProperty(v.d, v.win, in.osc_atom);
+        if (!in.incremental or n == 0) in.nextTarget(false);
+        return;
     }
-    in.received.clearAndFree(common.allocator);
-    in.osc_read = null;
-    in.incremental = false;
+    if (rc != c.Success or kind != in.osc_target or format != 8 or remaining != 0 or n > limit - in.received.items.len) {
+        _ = c.XDeleteProperty(v.d, v.win, in.osc_atom);
+        return in.nextTarget(true);
+    }
+    if (n > 0) {
+        in.received.appendSlice(common.allocator, ptr[0..n]) catch common.fatal("out of memory");
+        if (in.incremental) return;
+    }
+    const bytes = in.received.toOwnedSlice(common.allocator) catch return in.nextTarget(true);
+    if (kind == in.png) in.result.image = bytes else in.result.text = bytes;
+    in.nextTarget(false);
 }
 
 fn requestPaste(in: *Input, source: c.Atom, time: c.Time) void {
+    if (source == in.clipboard and in.session.pasteEvent()) return;
     _ = c.XConvertSelection(in.view.d, source, in.utf8, in.paste_atom, in.view.win, time);
 }
 
 fn paste(in: *Input, e: c.XSelectionEvent) void {
     const v = in.view;
     if (e.requestor == v.win and e.property == in.osc_atom) return in.oscProperty();
-    if (e.property == 0 and e.selection == in.clipboard and in.osc_read != null) {
-        in.session.clipboardReply("", in.osc_read.?);
-        in.osc_read = null;
-    }
+    if (e.property == 0 and e.selection == in.clipboard and e.target == in.osc_target and in.osc_read != null)
+        return in.nextTarget(false);
     if (e.property != in.paste_atom or e.requestor != v.win) return;
     var kind: c.Atom = 0;
     var format: c_int = 0;
@@ -168,19 +213,22 @@ fn selectionRequest(in: *Input, req: c.XSelectionRequestEvent) void {
         .target = req.target,
         .time = req.time,
     } };
+    const data: Clip.Content = if (req.selection == in.clipboard) in.contents() else .{ .text = in.controls.copy };
+    const bytes = if (req.target == in.png) data.image else if (req.target == in.utf8) data.text else null;
     if (req.target == in.targets) {
-        const types = [_]c.Atom{ in.targets, in.utf8 };
-        _ = c.XChangeProperty(d, req.requestor, prop, c.XA_ATOM, 32, c.PropModeReplace, @ptrCast(&types), 2);
+        var types = [_]c.Atom{ in.targets, in.utf8, in.png };
+        if (data.text == null) types[1] = in.png;
+        const count: c_int = if (data.text != null and data.image != null) 3 else 2;
+        _ = c.XChangeProperty(d, req.requestor, prop, c.XA_ATOM, 32, c.PropModeReplace, @ptrCast(&types), count);
         ev.xselection.property = prop;
-    } else if (req.target == in.utf8) {
-        const text = if (req.selection == in.clipboard) in.osc_copy orelse in.controls.copy else in.controls.copy;
+    } else if (bytes) |text| {
         // Split large properties into requests that fit the X server.
         const limit: usize = @intCast((c.XMaxRequestSize(d) - 32) * 4);
         var off: usize = 0;
         while (true) {
             const n = @min(limit, text.len - off);
             const mode: c_int = if (off == 0) c.PropModeReplace else c.PropModeAppend;
-            _ = c.XChangeProperty(d, req.requestor, prop, in.utf8, 8, mode, text.ptr + off, @intCast(n));
+            _ = c.XChangeProperty(d, req.requestor, prop, req.target, 8, mode, text.ptr + off, @intCast(n));
             off += n;
             if (off == text.len) break;
         }
@@ -192,7 +240,7 @@ fn selectionRequest(in: *Input, req: c.XSelectionRequestEvent) void {
 fn copySelection(in: *Input, time: c.Time) void {
     const v = in.view;
     if (!in.controls.copySelection()) return;
-    if (in.osc_copy) |old| common.allocator.free(old);
+    if (in.osc_copy) |*old| old.deinit();
     in.osc_copy = null;
     _ = c.XSetSelectionOwner(v.d, c.XA_PRIMARY, v.win, time);
     _ = c.XSetSelectionOwner(v.d, in.clipboard, v.win, time);
@@ -253,24 +301,17 @@ fn heldButton(state: c_uint) c_uint {
 }
 
 fn pointer(in: *Input, ev: *const c.XEvent) void {
-    const grid = in.session.grid;
     const motion = ev.type == c.MotionNotify;
     const press = ev.type == c.ButtonPress;
-    const width = grid.columns * grid.cell_width;
-    const height = grid.rows * grid.cell_height;
-    const x: u32 = @intCast(@min(width - 1, @max(0, if (motion) ev.xmotion.x else ev.xbutton.x)));
-    const y: u32 = @intCast(@min(height - 1, @max(0, if (motion) ev.xmotion.y else ev.xbutton.y)));
+    const x = if (motion) ev.xmotion.x else ev.xbutton.x;
+    const y = if (motion) ev.xmotion.y else ev.xbutton.y;
     const state = if (motion) ev.xmotion.state else ev.xbutton.state;
     const button: c_uint = if (motion) heldButton(state) else ev.xbutton.button;
-    if (!in.controls.tracking() or state & c.ShiftMask != 0 or in.controls.anchor != null) {
-        const pos: usize = y / grid.cell_height * grid.columns + x / grid.cell_width;
-        if (button == 2 and press) in.requestPaste(c.XA_PRIMARY, ev.xbutton.time);
-        if (button != 1) return;
-        in.controls.select(pos, press, motion);
-        if (!press and !motion) in.copySelection(ev.xbutton.time);
-        return;
+    switch (in.controls.pointer(x, y, button, modifiers(state), motion, press)) {
+        .paste => in.requestPaste(c.XA_PRIMARY, ev.xbutton.time),
+        .copy => in.copySelection(ev.xbutton.time),
+        .none => {},
     }
-    in.controls.pointer(x, y, button, modifiers(state), motion, press);
 }
 
 pub fn handle(in: *Input, ev: *const c.XEvent) void {
@@ -279,6 +320,12 @@ pub fn handle(in: *Input, ev: *const c.XEvent) void {
         c.PropertyNotify => {
             const evp = ev.xproperty;
             if (in.incremental and evp.atom == in.osc_atom and evp.state == c.PropertyNewValue) in.oscProperty();
+        },
+        c.SelectionClear => {
+            if (ev.xselectionclear.selection == in.clipboard and c.XGetSelectionOwner(in.view.d, in.clipboard) != in.view.win) {
+                if (in.osc_copy) |*old| old.deinit();
+                in.osc_copy = null;
+            }
         },
         c.SelectionRequest => in.selectionRequest(ev.xselectionrequest),
         c.SelectionNotify => in.paste(ev.xselection),

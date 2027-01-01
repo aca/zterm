@@ -1,4 +1,5 @@
 //! Shared terminal input encoders and viewport selection.
+const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("c");
 const common = @import("common.zig");
@@ -12,6 +13,7 @@ key: c.GhosttyKeyEvent = null,
 mouse: c.GhosttyMouseEncoder = null,
 button: c.GhosttyMouseEvent = null,
 anchor: ?usize = null,
+link: ?struct { pos: ?usize, uri: [:0]u8 } = null,
 copy: []const u8 = &.{},
 
 pub fn init(s: *Session) Controls {
@@ -25,6 +27,7 @@ pub fn init(s: *Session) Controls {
 }
 
 pub fn deinit(in: *Controls) void {
+    in.clearLink();
     in.freeCopy();
     c.ghostty_mouse_event_free(in.button);
     c.ghostty_mouse_encoder_free(in.mouse);
@@ -78,8 +81,14 @@ pub fn copySelection(in: *Controls) bool {
     return true;
 }
 
-pub fn clearSelection(in: *Controls) void {
+pub fn cancelPointer(in: *Controls) void {
     in.anchor = null;
+    // Still consume the corresponding release if the pointer returns.
+    if (in.link) |*link| link.pos = null;
+}
+
+pub fn clearSelection(in: *Controls) void {
+    in.cancelPointer();
     if (in.selection() != null) in.setSelection(null);
 }
 
@@ -123,7 +132,7 @@ pub fn tracking(in: *Controls) bool {
     return enabled;
 }
 
-pub fn select(in: *Controls, pos: usize, press: bool, motion: bool) void {
+fn select(in: *Controls, pos: usize, press: bool, motion: bool) void {
     if (press) {
         in.anchor = pos;
         in.setSelection(null);
@@ -138,7 +147,83 @@ pub fn select(in: *Controls, pos: usize, press: bool, motion: bool) void {
     }
 }
 
-pub fn pointer(in: *Controls, x: u32, y: u32, button: c_uint, mods: c.GhosttyMods, motion: bool, press: bool) void {
+fn clearLink(in: *Controls) void {
+    if (in.link) |link| common.allocator.free(link.uri);
+    in.link = null;
+}
+
+fn webUrl(uri: []const u8) bool {
+    for (uri) |ch| if (ch <= ' ' or ch == 0x7f) return false;
+    const parsed = std.Uri.parse(uri) catch return false;
+    const host = parsed.host orelse return false;
+    return !host.isEmpty() and (std.ascii.eqlIgnoreCase(parsed.scheme, "https") or
+        std.ascii.eqlIgnoreCase(parsed.scheme, "http"));
+}
+
+fn linkAt(in: *Controls, pos: usize) ?[:0]u8 {
+    var ref = in.gridRef(pos);
+    // The right half of a wide character belongs to the preceding cell.
+    var cell: c.GhosttyCell = undefined;
+    var wide: c.GhosttyCellWide = undefined;
+    check(c.ghostty_grid_ref_cell(&ref, &cell));
+    check(c.ghostty_cell_get(cell, c.GHOSTTY_CELL_DATA_WIDE, &wide));
+    if (wide == c.GHOSTTY_CELL_WIDE_SPACER_TAIL and ref.x > 0) ref = in.gridRef(pos - 1);
+
+    var len: usize = 0;
+    if (c.ghostty_grid_ref_hyperlink_uri(&ref, null, 0, &len) != c.GHOSTTY_OUT_OF_SPACE) return null;
+    const uri = common.allocator.allocSentinel(u8, len, 0) catch return null;
+    if (c.ghostty_grid_ref_hyperlink_uri(&ref, uri.ptr, uri.len, &len) == c.GHOSTTY_SUCCESS and webUrl(uri))
+        return uri;
+    common.allocator.free(uri);
+    return null;
+}
+
+// Capture both halves of a link click, including when the PTY tracks mouse
+// events. Never keep a grid reference across PTY output or a resize.
+fn linkClick(in: *Controls, pos: ?usize, mods: c.GhosttyMods, motion: bool, press: bool) bool {
+    const mask = c.GHOSTTY_MODS_CTRL | c.GHOSTTY_MODS_SHIFT | c.GHOSTTY_MODS_ALT | c.GHOSTTY_MODS_SUPER;
+    const modifier = if (builtin.os.tag == .macos) c.GHOSTTY_MODS_SUPER else c.GHOSTTY_MODS_CTRL;
+    if (press) {
+        in.clearLink();
+        if (mods & mask != modifier or pos == null) return false;
+        const uri = in.linkAt(pos.?) orelse return false;
+        in.link = .{ .pos = pos, .uri = uri };
+        return true;
+    }
+    if (in.link == null) return false;
+    const link = &in.link.?;
+    if (pos != link.pos or mods & mask != modifier) link.pos = null;
+    if (motion) return true;
+    defer in.clearLink();
+    if (link.pos) |start| {
+        const uri = in.linkAt(start) orelse return true;
+        defer common.allocator.free(uri);
+        if (std.mem.eql(u8, uri, link.uri)) @import("Pty.zig").openLink(uri);
+    }
+    return true;
+}
+
+pub fn pointer(in: *Controls, px: i64, py: i64, button: c_uint, mods: c.GhosttyMods, motion: bool, press: bool) enum { none, copy, paste } {
+    const grid = in.session.grid;
+    const width = grid.columns * grid.cell_width;
+    const height = grid.rows * grid.cell_height;
+    const x: u32 = @intCast(@min(width - 1, @max(0, px)));
+    const y: u32 = @intCast(@min(height - 1, @max(0, py)));
+    const pos = y / grid.cell_height * grid.columns + x / grid.cell_width;
+    // Clamp selection and mouse reporting to the grid, but ignore clicks in padding.
+    const inside = x == px and y == py;
+    if (button == 1 and in.linkClick(if (inside) pos else null, mods, motion, press)) return .none;
+    if (in.anchor != null or mods & c.GHOSTTY_MODS_SHIFT != 0 or !in.tracking()) {
+        if (button == 2 and press) return .paste;
+        if (button != 1) return .none;
+        in.select(pos, press, motion);
+        return if (!press and !motion) .copy else .none;
+    }
+    in.sendMouse(x, y, button, mods, motion, press);
+    return .none;
+}
+
+fn sendMouse(in: *Controls, x: u32, y: u32, button: c_uint, mods: c.GhosttyMods, motion: bool, press: bool) void {
     const grid = in.session.grid;
     const width = grid.columns * grid.cell_width;
     const height = grid.rows * grid.cell_height;
@@ -173,6 +258,7 @@ pub fn pointer(in: *Controls, x: u32, y: u32, button: c_uint, mods: c.GhosttyMod
 }
 
 pub fn focus(in: *Controls, focused: bool) void {
+    if (!focused) in.cancelPointer();
     if (in.session.mode(c.GHOSTTY_MODE_FOCUS_EVENT)) {
         var buf: [8]u8 = undefined;
         var len: usize = 0;

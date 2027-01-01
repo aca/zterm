@@ -26,17 +26,29 @@ fn onChild(_: c_int) callconv(.c) void {
 // Each window owns its own PTY. Launch the same binary without replaying
 // the original command, even if zterm was started outside PATH.
 pub fn newWindow() void {
+    launch("/proc/self/exe", "zterm", null);
+}
+
+extern fn zterm_open_url(uri: [*:0]const u8) void;
+
+pub fn openLink(uri: [:0]const u8) void {
+    if (mac) return zterm_open_url(uri.ptr);
+    const opener = if (@import("builtin").target.abi.isAndroid()) "termux-open-url" else "xdg-open";
+    launch(opener, opener, uri.ptr);
+}
+
+fn launch(program: [*:0]const u8, name: [*:0]const u8, arg: ?[*:0]const u8) void {
     const pid = c.fork();
     if (pid < 0) return c.perror("zterm: fork");
     if (pid != 0) return;
     _ = c.signal(c.SIGPIPE, null);
     _ = c.setsid();
-    _ = c.execl("/proc/self/exe", "zterm", @as(?[*:0]const u8, null));
-    c.perror("zterm: new window");
+    _ = c.execlp(program, name, arg, @as(?[*:0]const u8, null));
+    c.perror(program);
     c._exit(127);
 }
 
-// SIGCHLD also fires when another window exits. Reap all pending children
+// SIGCHLD also fires for other windows and URL openers. Reap all pending children
 // but only end this session when its own PTY child has exited.
 pub fn childExited(p: *Pty) bool {
     var buf: [128]u8 = undefined;

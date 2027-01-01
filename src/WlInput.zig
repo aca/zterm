@@ -259,15 +259,14 @@ fn axis(data: Data, _: Pointer, _: u32, which: u32, delta: i32) callconv(.c) voi
     }
 }
 fn pointerEvent(in: *Input, which: u32, press: bool, moving: bool, serial: u32) void {
-    const grid = in.controls.session.grid;
-    const x: u32 = @intCast(@min(grid.columns * grid.cell_width - 1, @as(usize, @intCast(@max(0, in.x))) * in.view.scale / 256));
-    const y: u32 = @intCast(@min(grid.rows * grid.cell_height - 1, @as(usize, @intCast(@max(0, in.y))) * in.view.scale / 256));
-    if (in.controls.anchor != null or in.mods & c.GHOSTTY_MODS_SHIFT != 0 or !in.controls.tracking()) {
-        if (which == 2 and press) in.clip.paste();
-        if (which != 1) return;
-        in.controls.select(y / grid.cell_height * grid.columns + x / grid.cell_width, press, moving);
-        if (!press and !moving) in.clip.copy(serial);
-    } else in.controls.pointer(x, y, which, in.mods, moving, press);
+    const scale: i64 = @intCast(in.view.scale);
+    const x = @divFloor(in.x * scale, 256);
+    const y = @divFloor(in.y * scale, 256);
+    switch (in.controls.pointer(x, y, which, in.mods, moving, press)) {
+        .paste => in.clip.paste(),
+        .copy => in.clip.copy(serial),
+        .none => {},
+    }
 }
 const seat_listener = c.struct_wl_seat_listener{ .capabilities = capabilities, .name = seatName };
 const keyboard_listener = c.struct_wl_keyboard_listener{ .keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = modifiers, .repeat_info = repeatInfo };

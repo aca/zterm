@@ -133,6 +133,23 @@ fn noHistory() void {
     expect(lines == 0);
 }
 
+fn testLinks() void {
+    size(20, 3);
+    const link = "\x1b]8;id=example;https://example.org/\x1b\\";
+    const end = "\x1b]8;;\x1b\\";
+    frame("\x1bc\x1b[?25l" ++ link ++ "aa한" ++ end ++ "a");
+    const line = (r.font.ch - 2) * stride;
+    for (pixels[line..][0 .. 4 * r.font.cw]) |pixel| expect(pixel == Theme.foreground);
+    expect(r.previous[4].flags == 0);
+    frame("\x1b[H" ++ link ++ "aa한" ++ end ++ "a");
+    expect(r.count == 0);
+    frame("\x1b[Haa한a");
+    expect(r.previous[0].flags == 0 and r.previous[2].flags == 0);
+    frame("\x1b[H\x1b[4;58;2;1;2;3m" ++ link ++ "a" ++ end ++ "\x1b[0m");
+    expect(pixels[line] == 0x010203);
+    _ = c.puts("OSC 8 link underline, wide cells and redraw passed");
+}
+
 fn testScrollback() void {
     size(80, 24);
     frame("\x1bc");
@@ -145,24 +162,26 @@ fn testScrollback() void {
 }
 
 fn testClipboard() void {
+    const Clipboard = @import("Clipboard.zig");
     const Clip = struct {
-        bytes: []const u8 = "",
+        data: Clipboard.Content = .{},
         writes: usize = 0,
 
-        fn set(ctx: *anyopaque, text: []const u8) void {
+        fn set(ctx: *anyopaque, data: Clipboard.Content) bool {
             const clip: *@This() = @ptrCast(@alignCast(ctx));
-            common.allocator.free(clip.bytes);
-            clip.bytes = common.allocator.dupe(u8, text) catch unreachable;
+            clip.data.deinit();
+            clip.data = data.clone();
             clip.writes += 1;
+            return true;
         }
 
-        fn get(ctx: *anyopaque, st: bool) void {
+        fn get(ctx: *anyopaque, request: Clipboard.Read) void {
             const clip: *@This() = @ptrCast(@alignCast(ctx));
-            session.clipboardReply(clip.bytes, st);
+            request.finish(&session, clip.data);
         }
     };
     var clip: Clip = .{};
-    defer common.allocator.free(clip.bytes);
+    defer clip.data.deinit();
     session.clipboard = .{ .ctx = &clip, .read = Clip.get, .write = Clip.set };
     defer session.clipboard = null;
     session.consumed(session.pending().len);
@@ -187,7 +206,7 @@ fn testClipboard() void {
         session.output(prefix);
         session.output(enc.encode(encoded, raw[0..len]));
         session.output(bel);
-        expect(clip.writes == 2 and clip.bytes.len == limit);
+        expect(clip.writes == 2 and clip.data.text.?.len == limit);
     }
     session.output(prefix ++ "?" ++ bel);
     const result = session.pending();
@@ -198,6 +217,51 @@ fn testClipboard() void {
     expect(std.mem.eql(u8, session.pending(), prefix ++ bel));
     session.consumed(session.pending().len);
     _ = c.puts("OSC 52 reads, writes and 4 MiB limit passed");
+
+    const osc = "\x1b]5522;type=";
+    const png = "aW1hZ2UvcG5n";
+    const upload = osc ++ "write:id=test" ++ st ++
+        osc ++ "wdata:mime=" ++ png ++ ";AP" ++ st ++
+        osc ++ "wdata:mime=" ++ png ++ ";8B" ++ st ++
+        osc ++ "wdata:mime=dGV4dC9wbGFpbg==;SGk=" ++ st ++ osc ++ "wdata" ++ st;
+    for (upload) |byte| session.output(&.{byte});
+    expect(std.mem.eql(u8, clip.data.image.?, "\x00\xff\x01"));
+    expect(std.mem.eql(u8, clip.data.text.?, "Hi"));
+    expect(std.mem.eql(u8, session.pending(), osc ++ "write:status=DONE:id=test" ++ st));
+    session.consumed(session.pending().len);
+    const read = osc ++ "read:id=42;" ++ png ++ st;
+    const response = osc ++ "read:status=";
+    session.allow_clipboard_read = false;
+    session.output(read);
+    expect(std.mem.eql(u8, session.pending(), response ++ "EPERM:id=42" ++ st));
+    session.consumed(session.pending().len);
+    session.output(osc ++ "read;Lg==" ++ bel);
+    expect(std.mem.eql(u8, session.pending(), response ++ "OK" ++ bel ++
+        response ++ "DATA:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmcK" ++ bel ++ response ++ "DONE" ++ bel));
+    session.consumed(session.pending().len);
+    session.allow_clipboard_read = true;
+    for (read) |byte| session.output(&.{byte});
+    expect(std.mem.eql(u8, session.pending(), response ++ "OK:id=42" ++ st ++
+        response ++ "DATA:id=42:mime=" ++ png ++ ";AP8B" ++ st ++ response ++ "DONE:id=42" ++ st));
+    session.consumed(session.pending().len);
+    session.allow_clipboard_read = false;
+    session.output("\x1b[?5522h");
+    expect(session.pasteEvent());
+    const event = session.pending();
+    const start = (std.mem.find(u8, event, ":pw=") orelse unreachable) + 4;
+    const end = std.mem.findPos(u8, event, start, st) orelse unreachable;
+    var buf: [1024]u8 = undefined;
+    const follow = std.fmt.bufPrint(&buf, osc ++ "read:name=dGVzdA==:pw={s};" ++ png ++ st, .{event[start..end]}) catch unreachable;
+    session.consumed(event.len);
+    session.output(follow);
+    expect(std.mem.find(u8, session.pending(), ";AP8B") != null);
+    session.consumed(session.pending().len);
+    session.output(follow);
+    expect(std.mem.eql(u8, session.pending(), response ++ "EPERM" ++ st));
+    session.consumed(session.pending().len);
+    session.output("\x1b[?5522l");
+    expect(!session.pasteEvent());
+    _ = c.puts("OSC 5522 text, PNG, listing, permission and single-use paste passed");
 }
 
 fn testPriority() void {
@@ -312,6 +376,7 @@ export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
     defer session.deinit();
     testDamage();
     testTiles();
+    testLinks();
     testScrollback();
     testClipboard();
     testPriority();

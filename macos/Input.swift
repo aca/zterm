@@ -1,5 +1,11 @@
 import AppKit
 
+@_cdecl("zterm_open_url")
+func openURL(_ uri: UnsafePointer<CChar>) {
+    guard let text = String(validatingCString: uri), let url = URL(string: text) else { return }
+    NSWorkspace.shared.open(url)
+}
+
 extension Terminal: NSTextInputClient {
     private func mods(_ event: NSEvent) -> Int32 {
         let f = event.modifierFlags
@@ -125,6 +131,10 @@ extension Terminal: NSTextInputClient {
     }
 
     @objc func paste(_ sender: Any?) {
+        if zterm_paste_event() {
+            pump()
+            return
+        }
         guard let text = pasteboard.string(forType: .string), text.utf8.count <= 1 << 20 else {
             return
         }

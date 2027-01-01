@@ -65,14 +65,52 @@ dist/ZTerm.app/Contents/MacOS/ZTerm tmux
 - In tmux with the default key bindings, press `Ctrl+b` then `[` to view history, and `q` to leave it. `Ctrl+b` then `d` detaches and returns you to the shell. If you passed tmux as an argument to ZTerm, detaching closes the window.
 - Clicks, drags, and wheel events are passed to programs that enable mouse reporting. To use this in tmux, run `tmux set -g mouse on`.
 - On Termux:X11, dragging over text copies it to the X11 primary selection and the clipboard. If a program is using the mouse, hold `Shift` while dragging. `Ctrl+Shift+C` copies the selection again.
-- On Termux:X11, `Win+V` (Super+V) or `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Only plain UTF-8 text transfers are supported; large X11 INCR transfers are not.
+- On Termux:X11, `Win+V` (Super+V) or `Ctrl+Shift+V` pastes the clipboard and `Shift+Insert` pastes the primary selection, following the program's bracketed paste setting. Ordinary keyboard paste accepts UTF-8 text up to 1 MiB and does not handle X11 INCR transfers.
 - It starts with `TERM=xterm-256color` and `COLORTERM=truecolor`. Korean text uses the Fontconfig fallback font. If your system has no Korean font, install one in `~/.local/share/fonts/` and run ZTerm again. Support for complex text shaping and color emoji is limited.
+
+## OSC 8 hyperlinks
+
+ZTerm underlines OSC 8 links. Hold `Ctrl` and click a link (`⌘` on macOS) to open an HTTP or HTTPS URL, even when the program has mouse reporting enabled. The link label can differ from the destination. Plain URL text is not detected automatically.
+
+Linux uses `xdg-open`, Android uses `termux-open-url`, and macOS uses the default browser. You can test it with this command.
+
+```sh
+printf '\033]8;;https://example.org\033\\Example\033]8;;\033\\\n'
+```
+
+If tmux strips the link, start it with `tmux -T hyperlinks` or reconnect with `tmux -T hyperlinks attach`. For a persistent setting, add `set -as terminal-features ',xterm-256color:hyperlinks'` to `~/.tmux.conf` if all your `xterm-256color` terminals support OSC 8.
 
 ## Terminal clipboard access
 
+### Images and text with OSC 5522
+
+ZTerm supports the [Kitty clipboard protocol](https://sw.kovidgoyal.net/kitty/clipboard/) for `image/png` and `text/plain` on the standard clipboard. A program can list the available formats and write a PNG, text, or both. The limit is 16 MiB per write or PNG read and 4 MiB per text representation, before Base64 encoding.
+
+When a program enables paste events (mode 5522), use `Ctrl+Shift+V` or `⌘V` on macOS. ZTerm sends the list of formats and a one-use password so the program can request the data. Ordinary `Ctrl+V` still goes to the application.
+
+For applications that accept pasted image paths, the [aca/tmux fork](https://github.com/aca/tmux) with OSC 5522 capture can handle the event. Connect with `ssh host` directly from ZTerm, then start the patched tmux on the host. It saves a PNG in the server's `/tmp`, pastes its path and removes it when the pane is destroyed. Starting the patched tmux locally before SSH would create the file on the local machine. Paste events work with the default clipboard permissions.
+
+By default, a direct OSC 5522 read without a paste grant returns `EPERM`. To allow direct reads for a trusted SSH session, start a dedicated window from the local machine.
+
+```sh
+ZTERM_OSC5522_READ=1 zterm ssh host
+```
+
+This setting lets any program in that window read clipboard images and text without a prompt. On the remote host, run these commands outside tmux with `kitten` installed.
+
+```sh
+kitten clipboard -g -m . /dev/stdout  # List available formats
+kitten clipboard -g screenshot.png    # Save the local clipboard image remotely
+kitten clipboard screenshot.png       # Copy a remote PNG to the local clipboard
+```
+
+The tmux capture feature handles user-initiated paste events only. Run direct OSC 5522 reads such as `kitten clipboard -g` outside tmux. The tmux settings below apply to OSC 52.
+
+### Text with OSC 52
+
 ZTerm allows programs to read and write the system clipboard with OSC 52 by default. This includes programs running over SSH. Only use this feature with hosts and programs you trust. Each transfer supports up to 4 MiB of text before Base64 encoding. Larger transfers are ignored. The keyboard paste limit is separate.
 
-For tmux, use `set -s set-clipboard on` and `set -s get-clipboard request` on versions that support it. ZTerm advertises clipboard support in its primary device attributes. On Wayland, ZTerm uses `ext-data-control-v1` for OSC 52 writes when available. Other compositors may require a recent keyboard or pointer event before accepting a write.
+For tmux, use `set -s set-clipboard on` and `set -s get-clipboard request` on versions that support it. ZTerm advertises clipboard support in its primary device attributes. On Wayland, ZTerm uses `ext-data-control-v1` for OSC 52 and OSC 5522 writes when available. Other compositors may require a recent keyboard or pointer event before accepting a write.
 
 ## Kitty graphics
 
@@ -125,6 +163,7 @@ On Termux:X11 with MIT-SHM, PTY processing continues while the X server reads th
 | `ZTERM_FPS` | `60` | Maximum refresh rate during heavy output, 1–240 |
 | `ZTERM_PX` | Mac 14, X11/Wayland 18 | Font size, 8–64; points on Mac, pixels on X11, logical pixels on Wayland |
 | `ZTERM_FONT` | IosevkaTermSlab Nerd Font | Monospace font name. If the default font is not installed, Mac uses Menlo and X11/Wayland uses DejaVu Sans Mono |
+| `ZTERM_OSC5522_READ` | `0` | Set to `1` to allow direct OSC 5522 reads without a user paste |
 | `ZTERM_KITTY_LOCAL` | `1` | Set to `0` to disable Kitty temporary file and shared memory transfers |
 | `ZTERM_SHM` | Automatic | Set to `0` to disable shared memory between ZTerm and the X11 server |
 
@@ -197,6 +236,7 @@ The app implementation and rendering tests are written in Zig. At build time, `z
 | --- | --- |
 | `src/main.zig`, `src/Pty.zig` | Event waiting and frame limiting, child process and PTY communication |
 | `src/Session.zig`, `src/Controls.zig` | libghostty-vt options, frame priority, input queue and encoders |
+| `src/Clipboard.zig` | OSC 52 and OSC 5522 requests, paste events and MIME formats |
 | `src/Theme.zig` | Default OLED colors |
 | `src/mac.zig`, `src/MetalGrid.zig` | macOS bridge and changed-cell list |
 | `macos/` | Swift-based AppKit window, input method, Core Text and Metal |
@@ -208,6 +248,8 @@ The app implementation and rendering tests are written in Zig. At build time, `z
 | `src/View.zig` | X11 window and image transfer |
 
 ## Verification
+
+Both Linux test suites exercise a PNG paste with a single-use grant. With `kitten` installed they also verify PNG reads and writes against the native clipboard.
 
 - `make mac-ime-test` checks the underline width during Korean composition, and the display after commit and cancel, in the Metal output without needing the Mac's display to be on.
 - All three platforms check the default shell, the `sh` fallback, and explicitly specified commands and arguments. Tests of real tmux splits and reattaching run only when tmux is installed.

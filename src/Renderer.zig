@@ -190,13 +190,18 @@ fn decode(r: *Renderer, raw: c.GhosttyCell, x: usize, colors: *const Colors, cel
             cell.line = r.color(colors, style.underline_color, 0xffffffff);
         last.* = .{ .id = id, .cell = cell.* };
     } else if (styled) cell.* = last.cell;
+    const linked = getCell(raw, c.GHOSTTY_CELL_DATA_HAS_HYPERLINK, bool);
+    if (linked and cell.flags & (c.GHOSTTY_STYLE_UNDERLINE_MASK | c.GHOSTTY_STYLE_FLAG_INVISIBLE) == 0) {
+        cell.flags |= c.GHOSTTY_SGR_UNDERLINE_SINGLE << c.GHOSTTY_STYLE_UNDERLINE_SHIFT;
+        cell.line = 0xffffffff;
+    }
     if (wide == c.GHOSTTY_CELL_WIDE_WIDE and x + 1 < r.cols) cell.width = 2;
     switch (tag) {
         c.GHOSTTY_CELL_CONTENT_BG_COLOR_RGB => cell.bg = r.pixel(getCell(raw, c.GHOSTTY_CELL_DATA_COLOR_RGB, c.GhosttyColorRgb)),
         c.GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE => cell.bg = r.pixel(colors.palette[getCell(raw, c.GHOSTTY_CELL_DATA_COLOR_PALETTE, u8)]),
         else => if (cell.flags & c.GHOSTTY_STYLE_FLAG_INVISIBLE == 0) {
             cell.cp = getCell(raw, c.GHOSTTY_CELL_DATA_CODEPOINT, u32);
-            if (!styled and !cluster and (wide == c.GHOSTTY_CELL_WIDE_NARROW or cell.width == 2))
+            if (!styled and !linked and !cluster and (wide == c.GHOSTTY_CELL_WIDE_NARROW or cell.width == 2))
                 entry.* = .{ .raw = raw, .cp = cell.cp, .width = cell.width };
         },
     }

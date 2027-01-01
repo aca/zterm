@@ -9,16 +9,12 @@ const Session = @This();
 pub const term = "xterm-256color";
 
 pub const clipboard_limit = 4 * 1024 * 1024;
-const queue_limit = 8 * 1024 * 1024; // A full Base64 reply and room for regular input.
-pub const Clipboard = struct {
-    ctx: *anyopaque,
-    write: *const fn (*anyopaque, []const u8) void,
-    read: *const fn (*anyopaque, bool) void,
-};
+pub const queue_limit = 48 * 1024 * 1024; // Base64, per-chunk metadata and room for input.
+pub const Clipboard = @import("Clipboard.zig");
 
 clipboard: ?Clipboard = null,
-osc: [6]u8 = undefined,
-osc_len: ?usize = null,
+clipboard_envelope: ?*Clipboard.Envelope = null,
+allow_clipboard_read: bool = false,
 vt: c.GhosttyTerminal = null,
 grid: c.GhosttySizeReportSize = .{},
 queue: std.ArrayList(u8) = .empty,
@@ -42,36 +38,7 @@ pub fn input(s: *Session, data: []const u8) void {
 }
 
 pub fn output(s: *Session, data: []const u8) void {
-    // Clipboard reads on Wayland and X11 finish asynchronously. The VT
-    // library's read callback requires a synchronous reply, so use its
-    // parser boundaries to recognize only 52;c;? and 52;;? across reads.
-    var rest = data;
-    while (rest.len != 0) {
-        var stop = c.GhosttyTerminalWriteStop{ .size = @sizeOf(c.GhosttyTerminalWriteStop) };
-        const start = c.GHOSTTY_TERMINAL_BOUNDARY_OSC_START;
-        const end = c.GHOSTTY_TERMINAL_BOUNDARY_OSC_END;
-        const rc = c.ghostty_terminal_vt_write_until(s.vt, rest.ptr, rest.len, start | end, &stop);
-        if (rc != c.GHOSTTY_NO_VALUE) check(rc);
-        const part = rest[0..stop.consumed];
-        rest = rest[stop.consumed..];
-        if (stop.reached & start != 0) {
-            s.osc_len = 0;
-        } else if (s.osc_len) |n| {
-            const ended = stop.reached & end != 0;
-            const bytes = part[0 .. part.len - @as(usize, @intFromBool(ended))];
-            s.osc_len = null;
-            if (bytes.len > s.osc.len - n) continue;
-            @memcpy(s.osc[n..][0..bytes.len], bytes);
-            const query = s.osc[0 .. n + bytes.len];
-            if (!ended) {
-                s.osc_len = query.len;
-            } else if (part[part.len - 1] == 7 or part[part.len - 1] == 27) {
-                if (std.mem.eql(u8, query, "52;c;?") or std.mem.eql(u8, query, "52;;?")) {
-                    if (s.clipboard) |cb| cb.read(cb.ctx, part[part.len - 1] == 27);
-                }
-            }
-        }
-    }
+    c.ghostty_terminal_vt_write(s.vt, data.ptr, data.len);
     s.dirty = true;
     if (s.replies != 0) {
         if (now() <= s.interactive_until) s.urgent = true else s.replies = 0;
@@ -116,7 +83,8 @@ pub fn pending(s: *const Session) []const u8 {
 pub fn consumed(s: *Session, n: usize) void {
     s.head += n;
     if (s.head == s.queue.items.len) {
-        s.queue.clearRetainingCapacity();
+        // Release large clipboard replies once the PTY has drained.
+        if (s.queue.capacity > 1024 * 1024) s.queue.clearAndFree(common.allocator) else s.queue.clearRetainingCapacity();
         s.head = 0;
     }
 }
@@ -141,23 +109,24 @@ fn fromContext(ctx: ?*anyopaque) *Session {
 }
 
 fn reply(_: c.GhosttyTerminal, ctx: ?*anyopaque, data: [*c]const u8, len: usize) callconv(.c) void {
-    if (len != 0) fromContext(ctx).enqueue(data[0..len]);
+    const s = fromContext(ctx);
+    if (len == 0) return;
+    if (s.clipboard_envelope) |e| e.append(data[0..len]) else s.enqueue(data[0..len]);
+}
+
+fn clipboardRead(_: c.GhosttyTerminal, ctx: ?*anyopaque, request: [*c]const c.GhosttyClipboardRead) callconv(.c) void {
+    Clipboard.Read.start(fromContext(ctx), request);
 }
 
 fn clipboardWrite(_: c.GhosttyTerminal, ctx: ?*anyopaque, request: [*c]const c.GhosttyClipboardWrite) callconv(.c) void {
     const cb = fromContext(ctx).clipboard orelse return;
-    const req = request.*;
-    if (req.location != c.GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
-    if (req.contents_len == 0) {
-        cb.write(cb.ctx, "");
-    } else {
-        if (req.contents_len != 1) return;
-        const content = req.contents[0];
-        if (!std.mem.eql(u8, content.mime.ptr[0..content.mime.len], "text/plain")) return;
-        if (content.data.len > clipboard_limit) return;
-        cb.write(cb.ctx, content.data.ptr[0..content.data.len]);
-    }
-    req.reply.?(request, &.{ .size = @sizeOf(c.GhosttyClipboardWriteReply), .result = c.GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS });
+    request.*.reply.?(request, &.{ .size = @sizeOf(c.GhosttyClipboardWriteReply), .result = cb.writeRequest(request.*) });
+}
+
+pub fn pasteEvent(s: *Session) bool {
+    if (!s.mode(c.GHOSTTY_MODE_KITTY_PASTE_EVENTS)) return false;
+    if (s.clipboard) |cb| cb.read(cb.ctx, .{ .kind = .paste, .list = true });
+    return true;
 }
 
 pub fn clipboardReply(s: *Session, text: []const u8, st: bool) void {
@@ -204,6 +173,9 @@ pub fn init(s: *Session, r: *const Renderer) void {
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &@as(usize, 0)));
     @import("Kitty.zig").enable(s.vt);
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_WRITE_PTY, @ptrCast(&reply)));
+    s.allow_clipboard_read = std.mem.eql(u8, common.env("ZTERM_OSC5522_READ") orelse "", "1");
+    check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ, @ptrCast(&clipboardRead)));
+    check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &@as(usize, Clipboard.limit)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, @ptrCast(&clipboardWrite)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SIZE, @ptrCast(&reportSize)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, @ptrCast(&deviceAttributes)));

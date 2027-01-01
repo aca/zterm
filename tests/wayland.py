@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from integration import (ROOT, font_shortcuts, grid, new_window_shortcut, process, run,
+from integration import (ROOT, clipboard_images, font_shortcuts, grid, new_window_shortcut, process, run,
                          tmux_test, wait_for, window_env)
 from startup import check_startup
 
@@ -95,6 +95,7 @@ def main():
                                "no private Wayland socket")
             os.environ.update(SWAYSOCK=str(sock), WAYLAND_DISPLAY=display.name)
             check_startup(APP)
+            clipboard_images(APP, wayland=True)
             exercise(root)
             if shutil.which("tmux"):
                 tmux_test(root, APP, window, prefix)

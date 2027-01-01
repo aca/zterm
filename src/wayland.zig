@@ -16,7 +16,7 @@ fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: *Pty, fps: u32) voi
         const now = Session.now();
         var wake = in.repeat(now);
         if (v.resize(r)) {
-            in.controls.anchor = null;
+            in.controls.cancelPointer();
             s.resize(r);
             pty.resize(s.grid);
         }

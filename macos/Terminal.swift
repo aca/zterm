@@ -61,19 +61,36 @@ final class Terminal: NSView, NSWindowDelegate {
     func start(_ args: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) {
         geometry()
         master = zterm_start(args, Int32(size.width), Int32(size.height), Int32(metrics.cw), Int32(metrics.ch))
-        // Both callbacks run on the main thread during zterm_read().
-        zterm_clipboard_init(Unmanaged.passUnretained(pasteboard).toOpaque(), { ctx, st in
+        // The read request is borrowed only for this synchronous main-thread callback.
+        zterm_clipboard_init(Unmanaged.passUnretained(pasteboard).toOpaque(), { ctx, request, wantText, wantPNG in
             let board = Unmanaged<NSPasteboard>.fromOpaque(ctx!).takeUnretainedValue()
-            let text = board.string(forType: .string) ?? ""
-            guard text.utf8.count <= zterm_clipboard_limit() else { return }
-            Array(text.utf8).withUnsafeBufferPointer { bytes in
-                zterm_clipboard_reply(bytes.baseAddress, bytes.count, st)
+            let hasText = board.availableType(from: [.string]) != nil
+            let hasImage = board.availableType(from: [.png, .tiff]) != nil
+            let text = wantText && hasText ? Array((board.string(forType: .string) ?? "").utf8) : []
+            var png = Data()
+            if wantPNG && hasImage {
+                if let bytes = board.data(forType: .png) {
+                    png = bytes
+                } else if let tiff = board.data(forType: .tiff), let image = NSBitmapImageRep(data: tiff) {
+                    png = image.representation(using: .png, properties: [:]) ?? Data()
+                }
             }
-        }, { ctx, bytes, count in
+            text.withUnsafeBufferPointer { bytes in
+                png.withUnsafeBytes { (image: UnsafeRawBufferPointer) in
+                    zterm_clipboard_reply(request, hasText, bytes.baseAddress, bytes.count,
+                                          hasImage, image.bindMemory(to: UInt8.self).baseAddress, image.count)
+                }
+            }
+        }, { ctx, bytes, count, png, size in
             let board = Unmanaged<NSPasteboard>.fromOpaque(ctx!).takeUnretainedValue()
-            let text = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+            let item = NSPasteboardItem()
+            if let bytes {
+                let text = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+                guard item.setString(text, forType: .string) else { return false }
+            }
+            if let png, !item.setData(Data(bytes: png, count: size), forType: .png) { return false }
             board.clearContents()
-            board.setString(text, forType: .string)
+            return board.writeObjects([item])
         })
         let read = DispatchSource.makeReadSource(fileDescriptor: master, queue: .main)
         read.setEventHandler { [weak self] in
