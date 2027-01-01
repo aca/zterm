@@ -202,7 +202,7 @@ fn testClipboard() void {
 
 fn testPriority() void {
     const now = @import("Session.zig").now();
-    session.presented(now, 1);
+    session.beginFrame(now, 1);
     session.output("background");
     expect(session.deadline() == now + 1000000);
     session.input("a");
@@ -215,11 +215,11 @@ fn testPriority() void {
     expect(session.deadline() == 0);
     // Another pane can update before the echo.
     for (0..2) |_| {
-        session.presented(now, 60);
+        session.beginFrame(now, 60);
         session.output("other");
         expect(session.urgent and session.deadline() == 0);
     }
-    session.presented(now, 60);
+    session.beginFrame(now, 60);
     session.output("next");
     expect(!session.urgent and session.deadline() > now);
     _ = c.puts("input priority and synchronized rendering passed");
@@ -274,6 +274,35 @@ fn bench() void {
     _ = c.printf("colored ASCII + Hangul: %.2f us/frame\n", elapsed(start, 500));
 }
 
+fn testKitty() void {
+    frame("\x1bc\x1b[?25l\x1b_Ga=T,q=2,C=1,i=1,c=2,r=1,f=24,s=1,v=1;/wAA\x1b\\");
+    expect(pixels[0] == 0xff0000 and pixels[r.font.cw] == 0xff0000);
+    frame("\x1b_Ga=T,q=2,C=1,i=2,z=1,c=1,r=1,f=32,s=1,v=1;AAD/gA==\x1b\\");
+    expect(pixels[0] == 0x7f0080 and pixels[r.font.cw] == 0xff0000);
+    frame("\x1b_Ga=d,d=A,q=2\x1b\\");
+    expect(pixels[0] == r.background and pixels[r.font.cw] == r.background);
+    frame("\x1b_Ga=T,q=2,C=1,i=3,z=-1,c=1,r=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC\x1b\\");
+    expect(pixels[0] == 0x00ff00);
+    frame("\x1b_Ga=d,d=A,q=2\x1b\\");
+    // Crop the second pixel (green) and offset it within the cell.
+    frame("\x1b_Ga=T,q=2,C=1,i=5,f=24,s=2,v=1,x=1,w=1,h=1,X=1,Y=1;/wAAAP8A\x1b\\");
+    expect(pixels[0] == r.background and pixels[stride + 1] == 0x00ff00);
+    frame("\x1b_Ga=d,d=A,q=2\x1b\\");
+    write("\x1b_Ga=T,q=2,C=1,i=4,c=1,r=1,f=32,s=1,v=1;/wAA/w==\x1b\\" ++
+        "\x1b_Ga=f,q=2,i=4,f=32,s=1,v=1,z=40;AAD//w==\x1b\\" ++
+        "\x1b_Ga=a,q=2,i=4,r=1,z=30\x1b\\\x1b_Ga=a,q=2,i=4,s=3\x1b\\");
+    session.beginFrame(1000000, 60);
+    frame("");
+    expect(session.deadline() == 1030000 and pixels[0] == 0xff0000);
+    session.beginFrame(1030000, 60);
+    frame("");
+    expect(session.deadline() == 1070000 and pixels[0] == 0x0000ff);
+    frame("\x1b_Ga=d,d=A,q=2\x1b\\");
+    session.beginFrame(1070000, 60);
+    expect(!session.needsFrame());
+    _ = c.printf("Kitty RGB, RGBA, PNG, deletion and animation passed\n");
+}
+
 export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
     r.init("DejaVu Sans Mono", 18);
     defer r.deinit();
@@ -286,6 +315,7 @@ export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
     testScrollback();
     testClipboard();
     testPriority();
+    testKitty();
     if (argc == 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--bench")) bench();
     return 0;
 }

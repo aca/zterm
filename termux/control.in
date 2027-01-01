@@ -4,6 +4,6 @@ Architecture: @ARCH@
 Maintainer: Local build <nobody@localhost>
 Section: x11
 Priority: optional
-Depends: libghostty-vt (>= 1.1.0), libx11, libxext, libandroid-shmem, fontconfig, freetype, ttf-dejavu
+Depends: libghostty-vt (>= 1.1.0), libx11, libxext, libandroid-shmem, fontconfig, freetype, libpng, ttf-dejavu
 Description: CPU-rendered X11 terminal for Termux:X11
  A single-window terminal using libghostty-vt and FreeType for Termux:X11.

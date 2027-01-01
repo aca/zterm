@@ -23,6 +23,8 @@
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #endif
+#include "Image.h"
+#include <png.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H

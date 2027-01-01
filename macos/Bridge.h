@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "../src/Image.h"
 
 // Borrowed until the next call to render or resize. Positions are in pixels.
 typedef struct {
@@ -12,6 +13,8 @@ typedef struct {
 } ZTermTile;
 typedef struct {
     const ZTermTile *tiles;
+    const ZTermImage *images;
+    size_t imageCount;
     const uint32_t *marks;
     int32_t count, markCount, cursorX, cursorY;
     uint32_t background;

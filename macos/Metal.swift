@@ -11,6 +11,15 @@ final class Update {
     let metrics: Metrics
     private(set) var tiles: [ZTermTile] = []
     private(set) var marks: [UInt32] = []
+    struct Placement {
+        let id: UInt32
+        let generation: UInt64
+        let pixels: MTLBuffer
+        let layer: UInt32
+        var dst, src, scale: SIMD4<UInt32>
+        var format: SIMD2<UInt32>
+    }
+    private(set) var images: [Placement] = []
     private(set) var clear = false
     private(set) var background: UInt32 = 0
 
@@ -20,11 +29,32 @@ final class Update {
         self.metrics = metrics
     }
 
-    func load(_ frame: ZTermFrame) {
+    func load(_ frame: ZTermFrame, device: MTLDevice) {
         tiles.removeAll(keepingCapacity: true)
         marks.removeAll(keepingCapacity: true)
         tiles.append(contentsOf: UnsafeBufferPointer(start: frame.tiles, count: Int(frame.count)))
         marks.append(contentsOf: UnsafeBufferPointer(start: frame.marks, count: Int(frame.markCount)))
+        if !images.isEmpty || frame.imageCount > 0 {
+            var cache: [UInt32: Placement] = [:]
+            for image in images { cache[image.id] = image }
+            images.removeAll(keepingCapacity: true)
+            for p in UnsafeBufferPointer(start: frame.images, count: frame.imageCount) {
+                let pixels: MTLBuffer
+                if let old = cache[p.id], old.generation == p.generation {
+                    pixels = old.pixels
+                } else {
+                    let length = Int(p.width * p.height * p.channels)
+                    guard let buffer = device.makeBuffer(bytes: p.pixels, length: length, options: .storageModeShared)
+                    else { continue }
+                    pixels = buffer
+                }
+                let placement = Placement(id: p.id, generation: p.generation, pixels: pixels, layer: p.layer,
+                    dst: SIMD4(p.x, p.y, p.w, p.h), src: SIMD4(p.srcX, p.srcY, p.srcW, p.srcH),
+                    scale: SIMD4(p.skipX, p.skipY, p.drawW, p.drawH), format: SIMD2(p.width, p.channels))
+                cache[p.id] = placement
+                images.append(placement)
+            }
+        }
         clear = frame.clear
         background = frame.background
     }
@@ -38,10 +68,23 @@ private let source = """
         return float4(float3((c >> 16) & 255, (c >> 8) & 255, c & 255) / 255.0, 1.0);
     }
     uint2 unpackXY(uint p) { return uint2(p & 65535, p >> 16); }
+    kernel void image(device const uchar *bytes [[buffer(0)]],
+                      constant uint4 &dst [[buffer(1)]], constant uint4 &src [[buffer(2)]],
+                      constant uint4 &scale [[buffer(3)]], constant uint2 &fmt [[buffer(4)]],
+                      texture2d<float, access::read_write> canvas [[texture(0)]],
+                      uint2 pos [[thread_position_in_grid]]) {
+        uint2 at = dst.xy + pos;
+        if (any(pos >= dst.zw) || any(at >= uint2(canvas.get_width(), canvas.get_height()))) return;
+        uint2 uv = src.xy + min(src.zw - 1, uint2(float2(pos + scale.xy) * float2(src.zw) / float2(scale.zw)));
+        device const uchar *p = bytes + (uv.y * fmt.x + uv.x) * fmt.y;
+        float3 color = (fmt.y < 3 ? float3(p[0]) : float3(p[0],p[1],p[2])) / 255.0;
+        if (!(fmt.y & 1)) color = mix(canvas.read(at).rgb, color, float(p[fmt.y-1]) / 255.0);
+        canvas.write(float4(color, 1.0), at);
+    }
     kernel void paint(device const Tile *tiles [[buffer(0)]],
-                      constant uint2 &size [[buffer(1)]],
+                      constant uint4 &size [[buffer(1)]],
                       texture2d<float, access::read> masks [[texture(0)]],
-                      texture2d<float, access::write> canvas [[texture(1)]],
+                      texture2d<float, access::read_write> canvas [[texture(1)]],
                       uint2 id [[threadgroup_position_in_grid]],
                       uint2 pos [[thread_position_in_threadgroup]]) {
         Tile tile = tiles[id.x];
@@ -51,9 +94,15 @@ private let source = """
             for (uint x = pos.x; x < w; x += 8) {
                 uint2 p = uint2(x,y);
                 if (any(origin + p >= uint2(canvas.get_width(), canvas.get_height()))) continue;
+                // Split the normal single pass only for images behind text.
+                if (size.z == 1) { canvas.write(rgb(size.w), origin + p); continue; }
+                if (size.z == 2) {
+                    if (tile.colors.y != size.w) canvas.write(rgb(tile.colors.y), origin + p);
+                    continue;
+                }
                 float coverage = tile.placement.y == 0xffffffffu ? 0.0 :
                     masks.read(unpackXY(tile.placement.y) + p).r;
-                float4 color = mix(rgb(tile.colors.y), rgb(tile.colors.x), coverage);
+                float4 color = mix(size.z == 3 ? canvas.read(origin + p) : rgb(tile.colors.y), rgb(tile.colors.x), coverage);
                 if ((flags & 1) && y >= h-2*t && y < h-t) color = rgb(tile.colors.z);
                 if (((flags & 2) && y >= h/2 && y < h/2+t) || ((flags & 4) && y < t))
                     color = rgb(tile.colors.x);
@@ -79,7 +128,7 @@ final class Frame {
         let bytes = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
         let d = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        d.usage = [.shaderWrite, .renderTarget]
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
         #if arch(x86_64)
             d.storageMode = .managed
         #else
@@ -107,6 +156,7 @@ final class MetalRenderer {
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
+    private let imagePipeline: MTLComputePipelineState
     private var glyphs: Glyphs?
     private var buffer: MTLBuffer?
     private var frames: [Frame] = []
@@ -125,6 +175,7 @@ final class MetalRenderer {
         self.device = device
         self.queue = queue
         let library = try device.makeLibrary(source: source, options: nil)
+        imagePipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "image")!)
         pipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "paint")!)
     }
 
@@ -280,19 +331,48 @@ final class MetalRenderer {
         }
         for row in back.stale.indices { back.stale[row] = 0..<0 }
         front = back
-        for batch in batches {
-            let encoder = command.makeComputeCommandEncoder()!
-            encoder.setComputePipelineState(pipeline)
-            encoder.setBuffer(buffer, offset: batch.tiles.lowerBound * Self.tileStride, index: 0)
-            var size = SIMD2(UInt32(m.ch), UInt32(m.scale))
-            encoder.setBytes(&size, length: 8, index: 1)
-            encoder.setTexture(batch.texture, index: 0)
-            encoder.setTexture(back.texture, index: 1)
-            encoder.dispatchThreadgroups(
-                MTLSize(width: batch.tiles.count, height: 1, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-            encoder.endEncoding()
+        func drawImages(_ layer: UInt32) {
+            for placement in frame.images where placement.layer == layer {
+                var image = placement
+                let encoder = command.makeComputeCommandEncoder()!
+                encoder.setComputePipelineState(imagePipeline)
+                encoder.setBuffer(image.pixels, offset: 0, index: 0)
+                encoder.setBytes(&image.dst, length: 16, index: 1)
+                encoder.setBytes(&image.src, length: 16, index: 2)
+                encoder.setBytes(&image.scale, length: 16, index: 3)
+                encoder.setBytes(&image.format, length: 8, index: 4)
+                encoder.setTexture(back.texture, index: 0)
+                encoder.dispatchThreadgroups(
+                    MTLSize(width: (Int(image.dst.z)+7)/8, height: (Int(image.dst.w)+7)/8, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+                encoder.endEncoding()
+            }
         }
+        func drawTiles(_ pass: UInt32) {
+            for batch in batches {
+                let encoder = command.makeComputeCommandEncoder()!
+                encoder.setComputePipelineState(pipeline)
+                encoder.setBuffer(buffer, offset: batch.tiles.lowerBound * Self.tileStride, index: 0)
+                var size = SIMD4(UInt32(m.ch), UInt32(m.scale), pass, frame.background)
+                encoder.setBytes(&size, length: 16, index: 1)
+                encoder.setTexture(batch.texture, index: 0)
+                encoder.setTexture(back.texture, index: 1)
+                encoder.dispatchThreadgroups(
+                    MTLSize(width: batch.tiles.count, height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+                encoder.endEncoding()
+            }
+        }
+        if let first = frame.images.first, first.layer < 2 {
+            drawTiles(1)
+            drawImages(0)
+            drawTiles(2)
+            drawImages(1)
+            drawTiles(3)
+        } else {
+            drawTiles(0)
+        }
+        drawImages(2)
         batches.removeAll(keepingCapacity: true)
         command.addCompletedHandler { done($0.status == .completed ? back.surface : nil) }
         command.commit()

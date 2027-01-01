@@ -26,6 +26,7 @@ head: usize = 0,
 dirty: bool = true,
 hold_until: i64 = 0,
 next_frame: i64 = 0,
+animation: ?i64 = null,
 interactive_until: i64 = 0,
 replies: u8 = 0,
 urgent: bool = false,
@@ -77,11 +78,25 @@ pub fn output(s: *Session, data: []const u8) void {
     }
 }
 
+pub fn needsFrame(s: *const Session) bool {
+    return s.dirty or s.animation != null;
+}
+
 pub fn deadline(s: *const Session) i64 {
+    if (!s.dirty) if (s.animation) |due| return @max(due, s.next_frame, s.hold_until);
     return if (s.urgent) s.hold_until else @max(s.next_frame, s.hold_until);
 }
 
-pub fn presented(s: *Session, timestamp: i64, fps: u32) void {
+pub fn beginFrame(s: *Session, timestamp: i64, fps: u32) void {
+    var graphics: c.GhosttyKittyGraphics = null;
+    var next: u64 = 0;
+    s.animation = null;
+    if (c.ghostty_terminal_get(s.vt, c.GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, @ptrCast(&graphics)) == c.GHOSTTY_SUCCESS and
+        c.ghostty_kitty_graphics_animation_tick(graphics, @intCast(@divTrunc(timestamp, 1000)), &next) == c.GHOSTTY_SUCCESS)
+    {
+        // Bound the sleep to the range accepted by poll, including very long frame delays.
+        s.animation = @intCast(@min(next *| 1000, @as(u64, @intCast(timestamp)) + 2_000_000_000_000));
+    }
     if (s.urgent) s.replies -|= 1;
     s.urgent = false;
     s.dirty = false;
@@ -187,8 +202,7 @@ pub fn init(s: *Session, r: *const Renderer) void {
     check(c.ghostty_terminal_new(null, &s.vt, @intCast(r.cols), @intCast(r.rows)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_USERDATA, s));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &@as(usize, 0)));
-    const images = c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &@as(u64, 0));
-    if (images != c.GHOSTTY_UNSUPPORTED) check(images);
+    @import("Kitty.zig").enable(s.vt);
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_WRITE_PTY, @ptrCast(&reply)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, @ptrCast(&clipboardWrite)));
     check(c.ghostty_terminal_set(s.vt, c.GHOSTTY_TERMINAL_OPT_SIZE, @ptrCast(&reportSize)));

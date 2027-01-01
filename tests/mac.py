@@ -1,4 +1,5 @@
 """Private PTY echo, native window, Metal presentation and tmux integration."""
+import base64
 import os
 import pathlib
 import random
@@ -66,6 +67,63 @@ def child():
             os.write(1, b"\033[2;1H" + data[-1:])
 
 
+def kitty():
+    tty.setraw(0)
+    green = b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC"
+    for data in [
+        b"\033[?25l\033[H\033_Ga=T,q=2,C=1,i=1,c=2,r=1,f=24,s=1,v=1;/wAA\033\\",
+        b"\033_Ga=T,q=2,C=1,i=2,z=1,c=1,r=1,f=32,s=1,v=1;AAD/gA==\033\\",
+        b"\033_Ga=d,d=A,q=2\033\\",
+        b"\033_Ga=T,q=2,C=1,i=3,z=-1,c=1,r=1,f=100;" + green + b"\033\\",
+    ]:
+        os.write(1, data)
+        assert os.read(0, 1) == b" "
+
+
+def kitty_local():
+    import _posixshmem
+    import mmap
+
+    tty.setraw(0)
+    enabled = os.environ["ZTERM_KITTY_LOCAL"] == "1"
+
+    def transmit(medium, name, expected):
+        payload = base64.b64encode(os.fsencode(name))
+        os.write(1, f"\033_Ga=t,i=9,f=24,s=1,v=1,t={medium};".encode() + payload + b"\033\\")
+        reply = bytearray()
+        while not reply.endswith(b"\033\\"):
+            reply.extend(os.read(0, 256))
+        assert reply.startswith(b"\033_Gi=9;") and reply.endswith(b";OK\033\\") == expected, reply
+
+    root = pathlib.Path(sys.argv[2])
+    regular = root / "ordinary"
+    regular.write_bytes(b"RGB")
+    transmit("f", regular, False)
+    transmit("t", regular, False)
+    assert regular.read_bytes() == b"RGB"
+    temp = root / "tty-graphics-protocol-image"
+    temp.write_bytes(b"RGB")
+    transmit("t", temp, enabled)
+    assert temp.exists() != enabled
+
+    name = "/zt-" + os.urandom(8).hex()
+    fd = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    try:
+        os.ftruncate(fd, mmap.PAGESIZE)
+        with mmap.mmap(fd, mmap.PAGESIZE) as mem:
+            mem[:3] = b"RGB"
+            transmit("s", name, enabled)
+    finally:
+        os.close(fd)
+        try:
+            _posixshmem.shm_unlink(name)
+            removed = False
+        except FileNotFoundError:
+            removed = True
+    assert removed == enabled
+    (root / "passed").touch()
+
+
 def frames():
     """Send one screen change per key: line feeds, regions, inserts and noise."""
     tty.setraw(0)
@@ -103,9 +161,18 @@ def frames():
 def main(root, test, app):
     check_startup(app)
     check_burst(root, app)
+    for local in ("1", "0"):
+        directory = root / ("kitty-" + local)
+        directory.mkdir()
+        env = dict(os.environ, TMPDIR=str(directory), ZTERM_KITTY_LOCAL=local)
+        sp.run([app, "--", sys.executable, __file__, "--kitty-local", str(directory)],
+               env=env, check=True, timeout=10)
+        assert (directory / "passed").exists()
+    print("Kitty temporary files, shared memory, cleanup and opt-out passed")
     log = root / "received"
     env = dict(os.environ, HOME=str(root), SHELL="/bin/sh", ZTERM_FPS="1")
     sp.run([test, "compose", sys.executable, __file__, "--compose"], env=env, check=True, timeout=15)
+    sp.run([test, "kitty", sys.executable, __file__, "--kitty"], env=dict(env, ZTERM_FPS="60"), check=True, timeout=15)
     sp.run([test, "frames", sys.executable, __file__, "--frames"], env=dict(env, ZTERM_FPS="240"), check=True, timeout=15)
     run = sp.run([test, "echo", sys.executable, __file__, "--child", str(log)], env=env, timeout=15)
     assert log.exists() and log.read_bytes() == b"ab" * 15 + b"q", log.read_bytes() if log.exists() else run
@@ -140,6 +207,10 @@ if __name__ == "__main__":
         assert committed == "글".encode(), committed
         os.write(1, committed)
         os.read(0, 1)  # Keep the PTY open until Metal readback completes.
+    elif sys.argv[1] == "--kitty-local":
+        kitty_local()
+    elif sys.argv[1] == "--kitty":
+        kitty()
     elif sys.argv[1] == "--frames":
         frames()
     elif sys.argv[1] == "--burst":

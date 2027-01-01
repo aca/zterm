@@ -11,10 +11,10 @@ MAC_ZIG = -target $(MAC_CPU)-macos.14.0 -O $(OPT)
 SWIFTC ?= /usr/bin/swiftc
 SWIFT_FLAGS = -target $(MAC_ARCH)-apple-macosx14.0 -import-objc-header macos/Bridge.h -O -whole-module-optimization
 
-.PHONY: mac mac-test mac-ime-test mac-zip
+.PHONY: mac mac-test mac-ime-test mac-video-test mac-shm-test mac-zip
 mac: $(MAC_BIN)
 
-$(MAC_OUT)/c.zig: src/imports.h macos/Bridge.h $(MAC_LIB) macos/Makefile
+$(MAC_OUT)/c.zig: src/imports.h src/Image.h macos/Bridge.h $(MAC_LIB) macos/Makefile
 	@mkdir -p $(MAC_OUT)
 	$(ZIG) translate-c -lc -DZTERM_MAC=1 -I$(MAC_VT)/include $< > $@.tmp
 	mv $@.tmp $@
@@ -42,3 +42,10 @@ mac-test: mac $(MAC_OUT)/test
 # Verify the Metal texture without needing a visible window or a live IME.
 mac-ime-test: $(MAC_OUT)/test
 	ZTERM_FPS=1 $(MAC_OUT)/test compose "$$(command -v python3)" "$(CURDIR)/tests/mac.py" --compose
+
+# A changing hue gives every frame a distinct scanline without a media file.
+mac-video-test: KITTY_SHM = no
+mac-shm-test: KITTY_SHM = yes
+mac-video-test mac-shm-test: $(MAC_OUT)/test
+	$(MAC_OUT)/test video "$$(command -v mpv)" --no-config --no-audio --vo=kitty --vo-kitty-use-shm=$(KITTY_SHM) \
+		--vo-kitty-width=320 --vo-kitty-height=180 'av://lavfi:color=red:size=320x180:rate=12:duration=1.5,hue=H=2*PI*t'

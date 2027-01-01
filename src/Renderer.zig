@@ -9,6 +9,7 @@ const wayland = @hasDecl(c, "ZTERM_WAYLAND");
 const metal = @hasDecl(c, "ZTermTile");
 const Font = if (metal) @import("MetalGrid.zig") else @import("Font.zig");
 const Renderer = @This();
+const Kitty = @import("Kitty.zig");
 
 const Plain = struct { raw: c.GhosttyCell = 0, cp: u32 = 0, width: u8 = 0 };
 const Cursor = c.GhosttyRenderStateCursor;
@@ -19,6 +20,7 @@ state: c.GhosttyRenderState = null,
 iter: c.GhosttyRenderStateRowIterator = null,
 cells: c.GhosttyRenderStateRowCells = null,
 font: Font = .{},
+kitty: Kitty = .{},
 previous: []Cell = &.{},
 damage: []Rect = &.{},
 count: usize = 0,
@@ -96,6 +98,7 @@ pub fn deinit(r: *Renderer) void {
     c.ghostty_render_state_row_cells_free(r.cells);
     c.ghostty_render_state_row_iterator_free(r.iter);
     c.ghostty_render_state_free(r.state);
+    r.kitty.deinit();
     r.font.deinit();
     common.allocator.free(r.previous);
     common.allocator.free(r.damage);
@@ -267,6 +270,7 @@ fn drawRow(r: *Renderer, y: usize, cursor_x: usize, shape: c.GhosttyCursorStyle,
             cell.cp = entry.cp;
             cell.width = 2;
         } else cluster = r.decode(data, x, colors, &cell, entry, &last);
+        if (cell.cp == 0x10eeee) cell.cp = 0;
         const highlight = selected and x <= sel.end_x and x + cell.width > sel.start_x;
         if (highlight != (cell.flags & c.GHOSTTY_STYLE_FLAG_INVERSE != 0)) std.mem.swap(u32, &cell.fg, &cell.bg);
         if (cx >= x and cx < x + cell.width) {
@@ -285,7 +289,19 @@ fn drawRow(r: *Renderer, y: usize, cursor_x: usize, shape: c.GhosttyCursorStyle,
                 r.font.append(x, y, cell, cursor, extra);
             } else {
                 const p = dst[x * r.font.cw ..];
-                r.font.draw(p, stride, cell, extra);
+                var underlay = false;
+                for (r.kitty.images.items) |image| {
+                    if (image.layer == c.GHOSTTY_IMAGE_LAYER_ABOVE_TEXT) break;
+                    if (image.layer == c.GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND and cell.bg != r.background) continue;
+                    const rect = Rect{ .x = x * r.font.cw, .y = y * r.font.ch, .w = cell.width * r.font.cw, .h = r.font.ch };
+                    if (rect.x >= image.x + image.w or rect.x + rect.w <= image.x or rect.y >= image.y + image.h or rect.y + rect.h <= image.y) continue;
+                    if (!underlay) {
+                        for (0..rect.h) |row| @memset(p[row * stride ..][0..rect.w], cell.bg);
+                        underlay = true;
+                    }
+                    Kitty.paint(image, p, stride, rect, r.bgr);
+                }
+                r.font.drawOver(p, stride, cell, extra, underlay);
                 if (cell.flags != 0 or cell.cursor != 0) r.decorate(cell, p, stride, cursor);
             }
             prev[x] = cell;
@@ -319,6 +335,17 @@ pub fn render(r: *Renderer, vt: c.GhosttyTerminal, pixels: []u32, stride: usize)
     check(c.ghostty_render_state_get(r.state, c.GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
     check(c.ghostty_render_state_get(r.state, c.GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty));
     check(c.ghostty_render_state_get(r.state, c.GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, @ptrCast(&r.iter)));
+    // Invalidate both old and new spans. An image-only update may have no dirty VT rows.
+    var first = r.rows;
+    var end: usize = 0;
+    for (0..2) |pass| {
+        if (pass == 1) r.kitty.collect(vt, r.state, r.font.cw, r.font.ch, r.cols * r.font.cw, r.rows * r.font.ch);
+        for (r.kitty.images.items) |image| {
+            first = @min(first, image.y / r.font.ch);
+            end = @max(end, @min(r.rows, (image.y + image.h + r.font.ch - 1) / r.font.ch));
+        }
+    }
+    if (first < end) @memset(r.previous[first * r.cols .. end * r.cols], .{ .width = 0 });
     const composing = r.preeditWidth() != 0;
     const cy: usize = if ((cursor.visible or composing) and cursor.viewport_has_value) cursor.viewport_y else hidden;
     r.cursor_x = if (cy == hidden) hidden else cursor.viewport_x;
@@ -330,7 +357,7 @@ pub fn render(r: *Renderer, vt: c.GhosttyTerminal, pixels: []u32, stride: usize)
     if (metal) r.font.begin();
     var y: usize = 0;
     while (c.ghostty_render_state_row_iterator_next(r.iter)) : (y += 1) {
-        var changed = margins or dirty == c.GHOSTTY_RENDER_STATE_DIRTY_FULL or y == cy or y == r.cursor_y;
+        var changed = (y >= first and y < end) or margins or dirty == c.GHOSTTY_RENDER_STATE_DIRTY_FULL or y == cy or y == r.cursor_y;
         if (!changed and dirty == c.GHOSTTY_RENDER_STATE_DIRTY_PARTIAL)
             check(c.ghostty_render_state_row_get(r.iter, c.GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &changed));
         if (changed) {
@@ -338,6 +365,10 @@ pub fn render(r: *Renderer, vt: c.GhosttyTerminal, pixels: []u32, stride: usize)
             r.drawRow(y, cx, cursor.visual_style, &colors, pixels[y * r.font.ch * stride ..], stride);
         }
     }
+    if (!metal) for (r.kitty.images.items) |image| {
+        if (image.layer == c.GHOSTTY_IMAGE_LAYER_ABOVE_TEXT)
+            Kitty.paint(image, pixels, stride, .{ .x = 0, .y = 0, .w = r.cols * r.font.cw, .h = r.rows * r.font.ch }, r.bgr);
+    };
     if (!metal and margins) {
         const w = r.cols * r.font.cw;
         const h = r.rows * r.font.ch;

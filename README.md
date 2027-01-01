@@ -74,6 +74,24 @@ ZTerm allows programs to read and write the system clipboard with OSC 52 by defa
 
 For tmux, use `set -s set-clipboard on` and `set -s get-clipboard request` on versions that support it. ZTerm advertises clipboard support in its primary device attributes. On Wayland, ZTerm uses `ext-data-control-v1` for OSC 52 writes when available. Other compositors may require a recent keyboard or pointer event before accepting a write.
 
+## Kitty graphics
+
+ZTerm accepts RGB, RGBA and PNG images streamed through the PTY. It supports image placement, scaling, cropping, transparency, layering and animation. The storage limit is 64 MiB per terminal screen. Ordinary file transfers (`t=f`) are disabled.
+
+Local programs can also send temporary files (`t=t`) or use POSIX shared memory (`t=s`, macOS and Linux only). libghostty checks the resolved temporary file path for `tty-graphics-protocol` and limits it to `TMPDIR`, `/tmp`, `/dev/shm` and, on macOS, `/private/tmp`. ZTerm ignores relative, unresolved or root `TMPDIR` values.
+
+These transfers can delete matching temporary files and unlink shared memory objects by name. Terminal output from remote hosts can also request these operations. Start ZTerm with `ZTERM_KITTY_LOCAL=0` to allow only PTY streaming.
+
+Try these commands directly in ZTerm with the corresponding tools installed. Inside tmux, the program and multiplexer also need to support forwarding graphics.
+
+```sh
+kitten icat --transfer-mode=stream photo.png
+mpv --vo=kitty --vo-kitty-use-shm=yes video.mp4  # Local macOS or Linux
+mpv --vo=kitty --vo-kitty-use-shm=no video.mp4   # Streaming, including SSH and Termux
+```
+
+Use libghostty-vt with Kitty graphics enabled. If you built the local library before this change, rebuild it with `make -B vt` before building ZTerm.
+
 ## Colors
 
 The default colors are designed for OLED screens. The background and ANSI black are pure black (`#000000`), so those pixels stay off. Text is a soft warm gray, and the ANSI accents sit halfway between [zenbones](https://github.com/zenbones-theme/zenbones.nvim) dark and its Seoul256 variant, seoulbones dark. Bright black and bright white are adjusted for legibility on black. The rest of the 256-color palette is standard. Programs can still set their own colors, including the background. The defaults are in `src/Theme.zig`.
@@ -82,7 +100,7 @@ The default colors are designed for OLED screens. The background and ANSI black 
 
 Key input is written to the PTY immediately, and up to three screen updates within 50 ms after that bypass the FPS limit for regular output. This leaves room for another tmux pane that updates before the reply arrives. The PTY offers no way to tell a response to input apart from other output that happens at the same time. When a program requests synchronized output, screen updates are held for up to 150 ms.
 
-When nothing changes, ZTerm waits for events with no cursor blinking or periodic redraws. When the system reports that the window is hidden or fully covered, ZTerm keeps processing PTY output but pauses drawing. The libghostty-vt scrollback limit is fixed at 0 bytes. If you need earlier output, let tmux or another program manage the history. Kitty image storage is also disabled.
+When nothing changes, ZTerm waits for events with no cursor blinking or periodic redraws. When the system reports that the window is hidden or fully covered, ZTerm keeps processing PTY output but pauses drawing. The libghostty-vt scrollback limit is fixed at 0 bytes. If you need earlier output, let tmux or another program manage the history.
 
 ZTerm tells programs that it supports left and right margins, so tmux can scroll side-by-side panes without resending every line.
 
@@ -90,7 +108,7 @@ On all three platforms, continuous output is processed with a time budget of 0.5
 
 All three renderers cache unstyled single- and double-width characters. Within each row, cells with the same style can reuse the resolved colors and attributes.
 
-On macOS, only changed cells are redrawn with Metal. The renderer records which columns changed while packing those cells for the GPU. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. A 512-entry cache speeds up repeated Unicode glyphs without combining marks. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
+On macOS, Metal redraws changed cells and the rows spanned by current and previous images. The renderer records which columns changed while packing those cells for the GPU. The arrays that carry changed cells and combining characters are reused in the next frame. Mask positions for regular ASCII characters are looked up directly for each font style. A 512-entry cache speeds up repeated Unicode glyphs without combining marks. The cells are drawn straight onto the image that macOS displays. Input is still processed during drawing, and once the GPU work for the previous frame finishes, the changes that accumulated in the meantime are handled together.
 
 Metal stores glyph masks in a texture called an atlas. When it fills up, the renderer can reclaim up to a quarter of its slots, preserving regular ASCII and every mask already referenced by the current frame. If more space is needed, drawing continues with a new texture. The GPU retains the earlier texture until it finishes drawing.
 
@@ -107,7 +125,8 @@ On Termux:X11 with MIT-SHM, PTY processing continues while the X server reads th
 | `ZTERM_FPS` | `60` | Maximum refresh rate during heavy output, 1–240 |
 | `ZTERM_PX` | Mac 14, X11/Wayland 18 | Font size, 8–64; points on Mac, pixels on X11, logical pixels on Wayland |
 | `ZTERM_FONT` | IosevkaTermSlab Nerd Font | Monospace font name. If the default font is not installed, Mac uses Menlo and X11/Wayland uses DejaVu Sans Mono |
-| `ZTERM_SHM` | Automatic | Set to `0` on X11 to disable shared memory |
+| `ZTERM_KITTY_LOCAL` | `1` | Set to `0` to disable Kitty temporary file and shared memory transfers |
+| `ZTERM_SHM` | Automatic | Set to `0` to disable shared memory between ZTerm and the X11 server |
 
 ```sh
 DISPLAY=:1 ZTERM_FPS=30 ZTERM_PX=22 zterm
@@ -134,6 +153,7 @@ Uses Zig 0.17.1, Xcode Command Line Tools, and an adjacent `../ghostty` source t
 ```sh
 make mac
 make mac-test
+make mac-video-test mac-shm-test  # Optional, requires mpv with Kitty output
 make mac-zip
 ```
 
@@ -141,7 +161,7 @@ make mac-zip
 
 ### Linux Wayland
 
-Requires Zig 0.17.1, a C compiler, make, pkg-config, libghostty-vt 1.1, wayland-client, wayland-cursor, wayland-scanner, wayland-protocols, xkbcommon, Fontconfig, and FreeType. The Wayland protocol code is generated at build time.
+Requires Zig 0.17.1, a C compiler, make, pkg-config, libghostty-vt 1.1, wayland-client, wayland-cursor, wayland-scanner, wayland-protocols, xkbcommon, Fontconfig, FreeType, and libpng. The Wayland protocol code is generated at build time.
 
 ```sh
 make wayland
@@ -152,7 +172,7 @@ make wayland-install PREFIX="$HOME/.local"
 If libghostty-vt is not installed on the system but you have an adjacent `../ghostty` source tree or a prebuilt `build/vt`, set `LOCAL_VT=1`. On a NixOS PC with Zig on the PATH, you can build and install with the following command.
 
 ```sh
-nix-shell -p pkg-config wayland wayland-scanner wayland-protocols libxkbcommon fontconfig freetype \
+nix-shell -p pkg-config wayland wayland-scanner wayland-protocols libxkbcommon fontconfig freetype libpng \
   --run 'make LOCAL_VT=1 wayland-install PREFIX="$HOME/.local"'
 ```
 
@@ -162,14 +182,14 @@ Build in a source directory inside your Termux home. These instructions are base
 
 ```sh
 pkg install x11-repo
-pkg install zig clang make pkg-config libghostty-vt libx11 libxext libandroid-shmem fontconfig freetype ttf-dejavu
+pkg install zig clang make pkg-config libghostty-vt libx11 libxext libandroid-shmem fontconfig freetype libpng ttf-dejavu
 make -j2
 make install PREFIX="$PREFIX"
 ```
 
 The app implementation and rendering tests are written in Zig. At build time, `zig translate-c` reads the external headers collected in `src/imports.h` to generate bindings, and the system linker links the result. After updating library headers, run `make clean` and rebuild.
 
-`make deb` creates a package for the device. When working on another system with an adjacent Ghostty source tree, have the Zig version that matches that checkout and the X11, Xext, Fontconfig, and FreeType development packages ready. `make LOCAL_VT=1` statically links a libghostty-vt built from `../ghostty` with only the required features enabled. If you modify the adjacent Ghostty source, run `make clean` to remove the old library, then rebuild.
+`make deb` creates a package for the device. When working on another system with an adjacent Ghostty source tree, have the Zig version that matches that checkout and the X11, Xext, Fontconfig, FreeType, and libpng development packages ready. `make LOCAL_VT=1` statically links a libghostty-vt built from `../ghostty` with only the required features enabled. If you modify the adjacent Ghostty source, run `make clean` to remove the old library, then rebuild.
 
 ### Source layout
 
@@ -183,6 +203,7 @@ The app implementation and rendering tests are written in Zig. At build time, `z
 | `src/wayland.zig`, `src/WlView.zig` | Wayland event loop, frame callbacks and shared memory buffers |
 | `src/WlInput.zig`, `src/WlText.zig`, `src/WlClipboard.zig` | Wayland keyboard, mouse, input method and clipboard |
 | `src/Input.zig` | Keyboard, XIM, mouse and clipboard |
+| `src/Kitty.zig`, `src/Image.h` | Image placement, clipping and CPU compositing |
 | `src/Renderer.zig`, `src/Font.zig` | Changed-region calculation, glyph cache and CPU rendering |
 | `src/View.zig` | X11 window and image transfer |
 
@@ -220,7 +241,7 @@ On the host, have Zig 0.17.1, Clang with AArch64 support, LLD, llvm-readelf, mak
 
 ```text
 ndk-sysroot ndk-multilib libcompiler-rt libghostty-vt
-libx11 libxext xorgproto libandroid-shmem freetype fontconfig
+libx11 libxext xorgproto libandroid-shmem freetype fontconfig libpng
 ```
 
 This example assumes the files are in `packages/` at the project root.

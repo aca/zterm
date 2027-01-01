@@ -56,6 +56,24 @@ final class MacTests: NSObject, NSApplicationDelegate {
             verifyAtlasReuse()
             view.offscreen = true
             testComposition()
+        } else if mode == "video" {
+            view.offscreen = true
+            var samples = Set<[UInt32]>()
+            view.onFrame = { [self] update in
+                guard !update.images.isEmpty else { return }
+                let image = update.images[0]
+                let pixels = read(width: update.width, height: update.height)
+                let index = Int(image.dst.y + image.dst.w / 2) * update.width + Int(image.dst.x)
+                samples.insert(Array(pixels[index..<(index + Int(image.dst.z))]))
+                if samples.count >= 3 { finished = true }
+            }
+            view.onExit = {
+                print("Distinct Kitty video scanlines", samples.count)
+                exit(samples.count >= 3 ? 0 : 1)
+            }
+        } else if mode == "kitty" {
+            view.offscreen = true
+            testKitty()
         } else if mode == "frames" {
             view.offscreen = true
             // Leave margins that don't fit a whole cell.
@@ -179,7 +197,7 @@ final class MacTests: NSObject, NSApplicationDelegate {
                     frame.count = 1
                     frame.marks = buffer.baseAddress
                     frame.markCount = Int32(value.markCount)
-                    snapshot.load(frame)
+                    snapshot.load(frame, device: view.renderer.device)
                 }
             }
         }
@@ -335,6 +353,27 @@ final class MacTests: NSObject, NSApplicationDelegate {
 
     // Incremental frames, including ones drawn on images that missed earlier
     // frames, must match a complete redraw of the same screen.
+    func testKitty() {
+        var step = 0
+        view.onFrame = { [self] update in
+            if step == 0 && update.images.isEmpty { return }
+            let pixels = readRow(update, columns: 2)
+            let right = pixels[update.metrics.cw]
+            switch step {
+            case 0: precondition(pixels[0] == 0xffff0000 && right == pixels[0])
+            case 1: precondition(pixels[0] == 0xff7f0080 && right == 0xffff0000)
+            case 2: precondition(pixels.allSatisfy { $0 == (0xff000000 | update.background) })
+            case 3:
+                precondition(pixels[0] == 0xff00ff00)
+                print("Kitty RGB, RGBA, scaling, layering, deletion and PNG passed")
+                finished = true
+            default: return
+            }
+            step += 1
+            key(49, " ")
+        }
+    }
+
     func testFrames() {
         var incremental: [UInt32]?
         var checked = 0

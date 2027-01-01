@@ -23,12 +23,13 @@ fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: *Pty, fps: u32) voi
         if (!pty.flush(s)) return;
         // Pace bulk output with compositor frame callbacks. An input echo
         // can be submitted before the callback if a free buffer is available.
-        if (s.dirty and (s.urgent or v.frame == null) and v.available()) {
+        if (s.needsFrame() and (s.urgent or v.frame == null) and v.available()) {
             const deadline = s.deadline();
             if (now >= deadline) {
+                s.beginFrame(now, fps);
                 v.present(r, s.vt);
                 in.text.update();
-                s.presented(now, fps);
+                if (s.animation != null and v.frame == null) wake = @min(wake, s.deadline());
             } else wake = @min(wake, deadline);
         }
         var fds = [_]c.struct_pollfd{

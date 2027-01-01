@@ -36,7 +36,7 @@
               pkgs.pkg-config pkgs.wayland-scanner
             ];
             buildInputs = [ vt ] ++ lib.optionals (!mac) (with pkgs; [
-              wayland wayland-protocols libxkbcommon fontconfig freetype
+              wayland wayland-protocols libxkbcommon fontconfig freetype libpng
             ]);
 
             dontUseZigBuild = true;

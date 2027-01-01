@@ -177,14 +177,17 @@ final class Terminal: NSView, NSWindowDelegate {
                 x: CGFloat(frame.cursorX) / metrics.scale, y: CGFloat(frame.cursorY) / metrics.scale)
             if !marked.isEmpty { inputContext?.invalidateCharacterCoordinates() }
         }
-        if frame.count == 0 && !frame.clear { return }
+        if frame.count == 0 && !frame.clear {
+            if zterm_delay() >= 0 { wake(at: .now() + .milliseconds(1)) }
+            return
+        }
         let width = Int(size.width)
         let height = Int(size.height)
         if snapshot?.width != width || snapshot?.height != height || snapshot?.metrics !== metrics {
             snapshot = Update(width: width, height: height, metrics: metrics)
         }
         let update = snapshot!
-        update.load(frame)
+        update.load(frame, device: renderer.device)
         drawing = true
         worker.async { [renderer, weak self] in
             autoreleasepool {

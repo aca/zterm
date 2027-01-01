@@ -60,7 +60,7 @@ export fn zterm_resize(width: c_int, height: c_int, cw: c_int, ch: c_int) void {
 }
 
 export fn zterm_delay() i64 {
-    if (!session.dirty) return -1;
+    if (!session.needsFrame()) return -1;
     return @max(0, session.deadline() - Session.now());
 }
 
@@ -74,10 +74,12 @@ export fn zterm_invalidate() void {
 export fn zterm_render(frame: *c.ZTermFrame) void {
     const old = grid.background;
     const clear = grid.fresh;
-    session.presented(Session.now(), fps);
+    session.beginFrame(Session.now(), fps);
     grid.render(session.vt, &.{}, 0);
     const g = &grid.font;
     frame.* = .{
+        .images = if (grid.kitty.images.items.len == 0) null else grid.kitty.images.items.ptr,
+        .imageCount = grid.kitty.images.items.len,
         .tiles = g.tiles.ptr,
         .marks = if (g.marks.items.len == 0) null else g.marks.items.ptr,
         .count = @intCast(g.count),

@@ -30,12 +30,15 @@ fn run(v: *View, r: *Renderer, s: *Session, in: *Input, pty: *Pty, fps: u32) voi
         if (!pty.flush(s)) return;
         // No periodic wakeups: set a deadline only for a pending visible frame.
         var timeout: c_int = -1;
-        if (v.mapped and !v.obscured and !v.busy and (s.dirty or v.expose != null)) {
+        if (v.mapped and !v.obscured and !v.busy and (s.needsFrame() or v.expose != null)) {
             const now = Session.now();
-            const deadline = s.deadline();
+            const deadline = if (v.expose != null and !s.dirty) now else s.deadline();
             if (now >= deadline) {
-                v.present(r, s.vt, s.dirty);
-                s.presented(now, fps);
+                const render = s.needsFrame();
+                s.beginFrame(now, fps);
+                v.present(r, s.vt, render);
+                if (s.animation != null and !v.busy)
+                    timeout = @intCast(@divTrunc(@max(0, s.deadline() - Session.now()) + 999, 1000));
             } else timeout = @intCast(@divTrunc(deadline - now + 999, 1000));
         }
         if (c.XPending(v.d) != 0) timeout = 0;

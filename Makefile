@@ -7,7 +7,7 @@ VERSION = 0.3.6
 DEB_ARCH ?= $(shell dpkg --print-architecture)
 DEB_BIN ?= zterm
 OPT ?= fast
-PKGS = x11 xext fontconfig freetype2
+PKGS = x11 xext fontconfig freetype2 libpng
 OBJDIR ?= build/$(if $(filter 1,$(LOCAL_VT)),local,system)-$(OPT)
 MODULES = $(filter-out src/main.zig src/check.zig,$(wildcard src/*.zig))
 
@@ -59,7 +59,7 @@ build/check: $(OBJDIR)/check.o
 zterm build/check:
 	$(CC) $(LDFLAGS) -o $@ $< $(LIBS) $(LDLIBS)
 
-$(OBJDIR)/c.zig: src/imports.h Makefile $(VT)
+$(OBJDIR)/c.zig: src/imports.h src/Image.h Makefile $(VT)
 	@mkdir -p $(OBJDIR)
 	$(ZIG) translate-c $(TARGET) $(VT_FLAGS) $(HEADERS) $< > $@.tmp
 	mv $@.tmp $@
@@ -72,7 +72,7 @@ $(OBJDIR)/%.o: src/%.zig $(MODULES) $(OBJDIR)/c.zig Makefile
 vt: build/vt/lib/libghostty-vt.a
 build/vt/lib/libghostty-vt.a:
 	cd "$(GHOSTTY)" && $(ZIG) build -Demit-lib-vt -Doptimize=ReleaseFast -Dstrip \
-		-Dvt-features=-all,+render-state,+input-encode,+color,+grid-introspection,+selection,+formatter \
+		-Dvt-features=-all,+render-state,+input-encode,+color,+grid-introspection,+selection,+formatter,+kitty-graphics \
 		--prefix "$(CURDIR)/build/vt"
 
 .PHONY: x11-install
@@ -100,7 +100,7 @@ bench: build/check
 
 # Native Linux client. Keep X11 and Wayland dependencies separate.
 WL_DIR = build/wl-$(if $(filter 1,$(LOCAL_VT)),local,system)-$(OPT)
-WL_PKGS = wayland-client wayland-cursor xkbcommon fontconfig freetype2 $(filter libghostty-vt,$(PKGS))
+WL_PKGS = wayland-client wayland-cursor xkbcommon fontconfig freetype2 libpng $(filter libghostty-vt,$(PKGS))
 WL_XML := $(if $(filter wayland% zterm-wayland build/wl-%,$(MAKECMDGOALS)),$(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols))
 WL_PROTOCOLS = xdg-shell text-input ext-data-control
 WL_OBJECTS = $(addprefix $(WL_DIR)/,$(addsuffix .o,$(WL_PROTOCOLS)))
@@ -118,7 +118,7 @@ $(WL_OBJECTS:.o=.c):
 $(WL_OBJECTS): %.o: %.c
 	$(CC) -fPIC -O2 $(shell $(PKG_CONFIG) --cflags wayland-client) -c -o $@ $<
 
-$(WL_DIR)/c.zig: src/imports.h Makefile $(VT) $(WL_HEADERS)
+$(WL_DIR)/c.zig: src/imports.h src/Image.h Makefile $(VT) $(WL_HEADERS)
 	$(ZIG) translate-c -lc -DZTERM_WAYLAND=1 $(VT_FLAGS) -I$(WL_DIR) $(shell $(PKG_CONFIG) --cflags $(WL_PKGS)) $< > $@.tmp
 	mv $@.tmp $@
 

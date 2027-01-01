@@ -263,7 +263,13 @@ inline fn copyTile(f: *const Font, comptime n: usize, dst: []u32, stride: usize,
 }
 
 pub fn draw(f: *Font, dst: []u32, stride: usize, cell: Cell, marks: []const u32) void {
-    if (cell.cp > ' ') {
+    f.drawOver(dst, stride, cell, marks, false);
+}
+
+pub fn drawOver(f: *Font, dst: []u32, stride: usize, cell: Cell, marks: []const u32, overlay: bool) void {
+    if (overlay) {
+        f.paint(dst, stride, cell, true);
+    } else if (cell.cp > ' ') {
         const tile = f.tileFor(cell);
         const w = f.cw * cell.width;
         // Fixed-size head and tail copies avoid calling memcpy per scanline.
